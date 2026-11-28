@@ -829,11 +829,42 @@ def speak_text(text):
     return text
 
 
+AUDIO_EXT = (".wav", ".m4a", ".mp3", ".ogg", ".opus", ".aac", ".webm", ".mp4", ".flac", ".amr", ".3gp")
+
+
+def find_own(i):
+    """Sucht stimme2/01.* in beliebigem Audioformat."""
+    for ext in AUDIO_EXT:
+        p = f"stimme2/{i + 1:02d}{ext}"
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def load_any(path):
+    """Lädt jede Audiodatei (Umwandlung per ffmpeg, Stille am Anfang/Ende wird entfernt)."""
+    tmp = f"_tmp_voice/own_{os.path.basename(path)}.wav"
+    trim = "silenceremove=start_periods=1:start_threshold=-45dB,areverse," \
+           "silenceremove=start_periods=1:start_threshold=-45dB,areverse,loudnorm"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", path, "-ac", "1", "-ar", str(SR),
+                    "-af", trim, tmp], check=True)
+    return ms.load_wav(tmp)
+
+
 def get_voices():
-    own = [f"stimme2/{i + 1:02d}.wav" for i in range(len(STORY))]
-    if all(os.path.exists(p) for p in own):
-        return [ms.load_wav(p) for p in own], "eigene Aufnahmen"
     os.makedirs("_tmp_voice", exist_ok=True)
+    own = [find_own(i) for i in range(len(STORY))]
+    if any(own):
+        missing = [i + 1 for i, p in enumerate(own) if p is None]
+        if missing:
+            print("Achtung, diese Aufnahmen fehlen:", ", ".join(f"{m:02d}" for m in missing))
+        lines = [load_any(p) if p else None for p in own]
+        if missing and ms.tts_piper("Test", "_tmp_voice/t.wav"):
+            for i in range(len(STORY)):
+                if lines[i] is None:  # Lücken mit Piper füllen
+                    ms.tts_piper(STORY[i][1], f"_tmp_voice/{i:02d}.wav")
+                    lines[i] = ms.load_wav(f"_tmp_voice/{i:02d}.wav")
+        return lines, "eigene Aufnahmen"
     if ms.tts_piper("Test", "_tmp_voice/t.wav"):
         out = []
         for i, (_, text, _, _) in enumerate(STORY):
@@ -857,9 +888,15 @@ def reverb(x, amt=1.0):
     return y
 
 
+OWN_VOICE = False
+
+
 def voice_fx(x, who):
     if x is None:
         return None
+    if OWN_VOICE:  # echte Stimmen nur mit leichtem Hall
+        x = reverb(x, 0.6 if who != "oma" else 0.3)
+        return x / max(1e-6, np.abs(x).max()) * 0.9
     if who == "erz":
         x = reverb(resample(x, 0.94), 0.8)
     elif who == "lea":
@@ -1115,7 +1152,9 @@ def build_audio(segs, objs, voices, dur, path):
 def main():
     random.seed(1)
     np.random.seed(1)
+    global OWN_VOICE
     voices, src = get_voices()
+    OWN_VOICE = src == "eigene Aufnahmen"
     print("Stimme:", src or "keine (nur Untertitel)")
     segs, objs, dur = timeline(voices)
     print(f"Länge: {dur:.1f} s")
