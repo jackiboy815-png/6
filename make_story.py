@@ -68,13 +68,31 @@ def tts_piper(text, path):
         from piper import PiperVoice
     except ImportError:
         return False
-    voice = PiperVoice.load(model)
+    global _PIPER
+    if _PIPER is None:
+        _PIPER = PiperVoice.load(model)
+    voice = _PIPER
     with wave.open(path, "wb") as wf:
         if hasattr(voice, "synthesize_wav"):
-            voice.synthesize_wav(text, wf)
+            try:
+                from piper import SynthesisConfig
+                cfg = SynthesisConfig(length_scale=float(os.environ.get("PIPER_SPEED", "1.15")))
+                voice.synthesize_wav(text, wf, syn_config=cfg)
+            except ImportError:
+                voice.synthesize_wav(text, wf)
         else:
             voice.synthesize(text, wf)
     return True
+
+
+_PIPER = None
+
+
+def speak_text(text, style):
+    """Text so umformen, dass die Stimme ihn gut vorliest (kein Buchstabieren)."""
+    if style == "scream":
+        return "Weißt du eigentlich, wie spät es ist?!"
+    return text
 
 
 def tts_espeak(text, path):
@@ -95,9 +113,9 @@ def get_voice_lines():
         p = "_tmp_voice/test.wav"
         if fn("Test", p):
             lines = []
-            for i, (text, _) in enumerate(STORY):
+            for i, (text, style) in enumerate(STORY):
                 p = f"_tmp_voice/{i:02d}.wav"
-                fn(text, p)
+                fn(speak_text(text, style), p)
                 lines.append(load_wav(p))
             return lines, name
     return [None] * len(STORY), None
@@ -110,6 +128,10 @@ def spooky(x, scream=False):
     if not scream:
         rate = 0.93  # leicht tiefer und langsamer
         x = np.interp(np.arange(0, len(x) - 1, rate), np.arange(len(x)), x)
+    else:
+        # höher, schneller und übersteuert -> klingt wie Schreien
+        x = np.interp(np.arange(0, len(x) - 1, 1.12), np.arange(len(x)), x)
+        x = np.tanh(x / max(1e-6, np.abs(x).max()) * 4.0)
     y = np.concatenate([x, np.zeros(int(SR * 0.6))])
     dry = y.copy()
     for d, a in ((0.07, 0.35), (0.13, 0.25), (0.23, 0.15), (0.37, 0.08)):
@@ -295,7 +317,7 @@ def build_audio(segs, voices, dur, path):
     tt = np.arange(L) / SR
     out[s:s + L] += 0.45 * np.sin(2 * np.pi * (900 - 2400 * tt) * tt) * np.exp(-tt * 12)
 
-    out *= 0.6  # Musik leiser unter der Stimme
+    out *= 0.35  # Musik leiser unter der Stimme
     for (s0, _, _, style), v in zip(segs, voices):
         v = spooky(v, scream=(style == "scream"))
         if v is None:
