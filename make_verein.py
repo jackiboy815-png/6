@@ -21,11 +21,12 @@ from make_story2 import add, person, resample, step, tone, wrap
 
 W, H, FPS, SR = 1080, 1920, 30, 44100
 OUT = "verein_tag1.mp4"
+VOICE_DIR = "verein"
 FD = "/usr/share/fonts/opentype/inter/"
 
 
 def FI(size, w="Black", italic=False):
-    return ImageFont.truetype(FD + f"InterDisplay-{w}{'Italic' if italic else ''}.otf", size)
+    return ImageFont.truetype(FD + f"InterDisplay-{w}{'Italic' if italic else ''}.otf", max(1, int(size)))
 
 
 GREEN, DARK, YELLOW, WHITE, RED = (34, 139, 64), (12, 30, 20), (255, 214, 0), (255, 255, 255), (235, 50, 50)
@@ -348,7 +349,8 @@ def get_voices():
     out = []
     ok = None
     for i, (_, text) in enumerate(LINES):
-        own = next((f"verein/{i + 1:02d}{e}" for e in s2.AUDIO_EXT if os.path.exists(f"verein/{i + 1:02d}{e}")), None)
+        own = next((f"{VOICE_DIR}/{i + 1:02d}{e}" for e in s2.AUDIO_EXT
+                    if os.path.exists(f"{VOICE_DIR}/{i + 1:02d}{e}")), None)
         if own:
             x = s2.load_any(own) if os.path.isdir("_tmp_voice") else None
             if x is None:
