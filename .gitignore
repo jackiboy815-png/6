@@ -3,3 +3,5 @@ _tmp_voice/
 _story*_audio.wav
 _tmp_voice*/
 _tmp_voice_verein/
+_tmp_*
+_tmp_*_audio.wav
