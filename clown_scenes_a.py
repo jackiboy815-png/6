@@ -349,7 +349,8 @@ class Baelle(Welt):
         if t > self.t_horn:
             k = min(1.0, (t - self.t_horn) / 0.5)
             gx, gy = bx, 118 - 26 * k
-            d.rectangle([gx - 2, gy + 6, gx + 2, 120], fill=cs.SUIT1)
+            if gy + 6 <= 120:
+                d.rectangle([gx - 2, gy + 6, gx + 2, 120], fill=cs.SUIT1)
             d.ellipse([gx - 4, gy, gx + 4, gy + 7], fill=cs.GLOVE)
             d.rectangle([gx + 4, gy + 1, gx + 7, gy + 4], fill=(30, 30, 30))
             d.polygon([(gx + 7, gy + 2), (gx + 12, gy - 1), (gx + 12, gy + 7), (gx + 7, gy + 4)], fill=(214, 170, 60))
