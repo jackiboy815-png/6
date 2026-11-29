@@ -234,22 +234,53 @@ def render(arrays, cam, sky, light=(0.45, 0.85, 0.3), amb=0.48, diff=0.6, fog=(2
     if glows:
         if occ is not None:
             glows = [gl for gl in glows if not hidden(pos, [gl[0]], occ)[0]]
-        out = add_glow(out, cam, glows)
+        arr = None
+        vg = []
+        for gl in glows:
+            if len(gl) > 4 and gl[4] is not None:
+                if arr is None:
+                    arr = np.asarray(out, np.int16)
+                gl = _vis_glow(arr, cam, gl)
+            vg.append(gl[:4])
+        out = add_glow(out, cam, vg)
     return out
+
+
+def _vis_glow(arr, cam, gl):
+    """Leuchten mit Prüffarbe (5. Eintrag): nur so stark, wie die Lichtquelle selbst zu sehen ist."""
+    gp, r, c, I, chk = gl
+    gc = cam.cam(np.asarray(gp, np.float32)[None])[0]
+    if gc[2] <= NEAR:
+        return (gp, r, c, 0.0)
+    sx, sy = cam.proj(gc) / RS
+    x, y = int(sx), int(sy)
+    if not (0 <= x < W and 0 <= y < H):
+        return (gp, r, c, I)
+    a = arr[max(0, y - 3):y + 4, max(0, x - 3):x + 4]
+    vis = float((np.abs(a - np.asarray(chk, np.int16)).max(-1) < 18).mean())
+    return (gp, r, c, I * vis)
 
 
 _GY, _GX = np.mgrid[0:H // 4, 0:W // 4].astype(np.float32) * 4
 
 
 def add_glow(img, cam, glows):
-    acc = np.zeros((H // 4, W // 4, 3), np.float32)
+    hh, ww = H // 4, W // 4
+    acc = np.zeros((hh, ww, 3), np.float32)
     for gp, r, c, I in glows:
         gc = cam.cam(np.asarray(gp, np.float32)[None])[0]
         if gc[2] <= NEAR:
             continue
         sx, sy = cam.proj(gc) / RS
         rr = max(4.0, cam.fl * r / gc[2] / RS)
-        acc += (I * np.exp(-((_GX - sx) ** 2 + (_GY - sy) ** 2) / (2 * rr * rr)))[..., None] * np.asarray(c, np.float32)
+        # nur im Umkreis von 3,5 Sigma rechnen (außerhalb < 0,3 %)
+        x0, x1 = max(0, int((sx - 3.5 * rr) // 4)), min(ww, int((sx + 3.5 * rr) // 4) + 2)
+        y0, y1 = max(0, int((sy - 3.5 * rr) // 4)), min(hh, int((sy + 3.5 * rr) // 4) + 2)
+        if x0 >= x1 or y0 >= y1:
+            continue
+        gx, gy = _GX[y0:y1, x0:x1], _GY[y0:y1, x0:x1]
+        acc[y0:y1, x0:x1] += (I * np.exp(-((gx - sx) ** 2 + (gy - sy) ** 2) / (2 * rr * rr)))[..., None] \
+            * np.asarray(c, np.float32)
     if not acc.any():
         return img
     big = Image.fromarray(acc.clip(0, 255).astype(np.uint8)).resize((W, H), Image.BILINEAR)
