@@ -4,6 +4,7 @@
 Benutzung:
     PIPER_MODEL=/pfad/de-thorsten-low.onnx PIPER_SPEED=1.0 python3 make_super.py  ->  superkraft_9x16.mp4
 Eigene Stimme: stimme_super/01.m4a ... (eine Datei pro gesprochener Zeile).
+Nur die Stimmen (ohne Musik und Geräusche): NUR_STIMME=1 OUT=superkraft_nur_stimme_9x16.mp4 python3 make_super.py
 """
 import multiprocessing as mp
 import os
@@ -261,8 +262,9 @@ def music(objs, segs, dur):
 def build_audio(segs, objs, voices, dur, path):
     n = int(SR * dur)
     out = np.zeros(n)
-    sfx(objs, out, dur)
-    out += music(objs, segs, dur)[:n]
+    if os.environ.get("NUR_STIMME") != "1":          # NUR_STIMME=1: keine Musik, keine Geräusche
+        sfx(objs, out, dur)
+        out += music(objs, segs, dur)[:n]
     out *= 0.7
     for sg, v in zip(segs, voices):
         if v is not None:
