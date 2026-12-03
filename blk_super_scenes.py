@@ -134,7 +134,7 @@ class Lea(SShot):
 
     def camera(self, u):
         p = self.path(self.s + u * (self.e - self.s))
-        return tuple(p + np.array([-7.0, 2.5, -8.0])), tuple(p + np.array([1.5, 0.3, 0.0]))
+        return tuple(p + np.array([-9.0, 2.2, -2.8])), tuple(p + np.array([1.5, 0.3, 0.0]))
 
     def extra(self, g, t, u, bills, glows):
         p = self.path(t)
