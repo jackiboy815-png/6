@@ -327,8 +327,8 @@ class Scream(HShot):
             return lerp3(a, b, k), (104.5, 4.0, 4.0)
         if t < ts + 1.3:
             return b, (104.5, 4.0, 4.0)
-        k = ease((t - ts - 1.3) / 1.6)
-        return lerp3(b, (98.5, 6.8, -2.5), k), lerp3((104.5, 4.0, 4.0), (118.0, 3.0, 6.5), k)
+        k = ease((t - ts - 1.3) / 3.0)
+        return lerp3((98.5, 6.8, -2.5), (100.3, 6.3, -1.0), k), (118.0, 3.0, 6.5)
 
     def shake(self, t):
         ts = self.t_scream()
