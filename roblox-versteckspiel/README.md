@@ -23,7 +23,11 @@ die Haustür, und du musst rausrennen.
 
 ## Projekt in Roblox Studio öffnen
 
-Dieses Projekt ist für [Rojo](https://rojo.space) gebaut. Rojo legt die Skripte an den richtigen Stellen ab.
+**Am einfachsten:** Die fertige Datei `Versteckspiel.rbxlx` liegt in diesem Ordner. Sie öffnest du in
+Roblox Studio über **Datei › Öffnen**. Nach Änderungen an den Skripten baust du sie mit
+`python3 build_rbxlx.py` neu. Dafür brauchst du nur Python, kein Rojo.
+
+Alternativ dazu ist dieses Projekt für [Rojo](https://rojo.space) gebaut. Rojo legt die Skripte an den richtigen Stellen ab.
 
 1. **Roblox Studio** installieren (über roblox.com/create).
 2. **Rojo** installieren, zum Beispiel über Rokit oder Aftman (siehe rojo.space).
