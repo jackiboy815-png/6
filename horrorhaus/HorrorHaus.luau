@@ -905,10 +905,6 @@ do -- Zaun mit Tor
 	for _, s in { -1, 1 } do
 		quader(z, "Torpfeiler", s * 7 - 1.2, s * 7 + 1.2, 0, 10, 98.8, 101.2, F.stein, M.Cobblestone)
 		quader(z, "Pfeilerkopf", s * 7 - 1.6, s * 7 + 1.6, 10, 10.8, 98.4, 101.6, F.beton, M.Concrete)
-		for x = 0.4, 5.6, 1.04 do
-			quader(z, "Tor", s * x - 0.12, s * x + 0.12, 0.4, 8.6, 99.88, 100.12, F.metall, M.CorrodedMetal)
-		end
-		quader(z, "Tor", s * 3 - 2.8, s * 3 + 2.8, 7, 7.3, 99.8, 100.2, F.metall, M.CorrodedMetal)
 	end
 	-- Unsichtbare Grenze, damit niemand über den Zaun springt
 	for _, g in { { -76, 76, -66, -65.2 }, { -76, 76, 100.2, 101 }, { -76, -75.2, -66, 101 }, { 75.2, 76, -66, 101 } } do
@@ -1113,6 +1109,77 @@ do
 	local e = Instance.new("RemoteEvent")
 	e.Name = "Erwischt"
 	e.Parent = m
+end
+
+---------------------------------------------------------------- Schlüsselsuche
+do
+	local suche = ordner("Schlüsselsuche", map)
+	local arten = {
+		{ "Keller", "Roter Schlüssel", rgb(200, 50, 40), {
+			{ -8.5, KG + 3.5, -13.2 }, { 28, KG + 1.8, -5 }, { 15, KG + 3.6, -27 }, { 7, KG + 2.5, -27.2 },
+		} },
+		{ "Erdgeschoss", "Goldener Schlüssel", rgb(225, 170, 55), {
+			{ -27, EG + 3.38, -15 }, { 29.5, EG + 3.28, 23 }, { 20, EG + 3.38, -16 }, { -26.5, EG + 1.88, 13.8 }, { 15.5, EG + 3.3, -28 },
+		} },
+		{ "Obergeschoss", "Blauer Schlüssel", rgb(90, 150, 225), {
+			{ 27.2, OG + 3.18, -25.3 }, { 27.3, OG, -13 }, { -33, OG + 3, -6 }, { 36, OG + 2.15, 22.8 }, { -27, OG + 2, -10.4 },
+		} },
+	}
+
+	-- Gartentor: zwei Flügel, Drehpunkt an den Pfeilern, drei Schlösser in Schlüsselfarben
+	local tor = ordner("Gartentor", suche)
+	for n, v in { L = -1, R = 1 } do
+		local m = Instance.new("Model")
+		m.Name = "Flügel" .. n
+		m.Parent = tor
+		local angel = teil(m, "Drehpunkt", V(0.2, 0.2, 0.2), CFrame.new(v * 5.75, 0, 100), F.metall, M.Metal, { durch = 1, fest = false, schatten = false })
+		m.PrimaryPart = angel
+		for i = 0, 5 do
+			local x = v * (0.4 + i * 1.04)
+			quader(m, "Stab", x - 0.12, x + 0.12, 0.4, 8.6 - i * 0.2, 99.88, 100.12, F.metall, M.CorrodedMetal)
+		end
+		for _, y in { 1, 7 } do
+			quader(m, "Querstab", v * 3 - 2.75, v * 3 + 2.75, y, y + 0.3, 99.8, 100.2, F.metall, M.CorrodedMetal)
+		end
+		if v == -1 then
+			for i, a in arten do
+				quader(m, "Schloss", -0.4, 0.4, 2.4 + i, 3.1 + i, 99.5, 99.85, a[3], M.Metal, { fest = false })
+			end
+		end
+	end
+	quader(tor, "Torschloss", -0.2, 0.2, 4, 4.4, 99.3, 99.7, F.metall, M.Metal, { durch = 1, fest = false, schatten = false })
+
+	local verstecke, schluessel = ordner("Verstecke", suche), ordner("Schlüssel", suche)
+	for _, a in arten do
+		local f = ordner(a[1], verstecke)
+		for _, o in a[4] do
+			local p = teil(f, "Versteck", V(0.2, 0.2, 0.2), CFrame.new(o[1], o[2] + 0.12, o[3]) * CFrame.Angles(0, rad(zufall(0, 360)), 0),
+				a[3], M.SmoothPlastic, { durch = 1, fest = false, schatten = false })
+			p.CanQuery = false
+		end
+		-- Der Schlüssel liegt flach, Drehpunkt in der Mitte.
+		local m = Instance.new("Model")
+		m.Name = a[1]
+		m:SetAttribute("Anzeige", a[2])
+		m.Parent = schluessel
+		local basis = CFrame.new(a[4][1][1], a[4][1][2] + 0.12, a[4][1][3])
+		local function stueck(n, sx, sy, sz, x, z, form)
+			local p = teil(m, n, V(sx, sy, sz), basis * CFrame.new(x, 0, z) * (if form then CFrame.Angles(0, 0, rad(90)) else CFrame.new()),
+				a[3], M.Metal, { fest = false, form = form })
+			p.CanQuery = false
+			return p
+		end
+		local schaft = stueck("Schaft", 0.9, 0.12, 0.14, 0, 0)
+		stueck("Griff", 0.14, 0.56, 0.56, -0.62, 0, Enum.PartType.Cylinder)
+		stueck("Bart", 0.12, 0.12, 0.32, 0.38, 0.2)
+		stueck("Bart", 0.12, 0.12, 0.24, 0.16, 0.17)
+		m.PrimaryPart = schaft
+		licht(schaft, a[3], 7, 1.2)
+	end
+
+	local e = Instance.new("RemoteEvent")
+	e.Name = "Hinweis"
+	e.Parent = suche
 end
 
 ---------------------------------------------------------------- Licht und Stimmung
@@ -1419,6 +1486,7 @@ local Workspace = game:GetService("Workspace")
 
 ---------------- Hier einstellen ----------------
 local TEMPO_STREIFE = 7
+local TEMPO_JE_SCHLUESSEL = 1 -- Streife wird mit jedem gefundenen Schlüssel schneller
 local TEMPO_JAGD = 12.5 -- Spieler laufen 13
 local SICHTWEITE = 45
 local HOERWEITE = 14
@@ -1478,6 +1546,7 @@ local map = Workspace:WaitForChild("HorrorHaus")
 local monster = map:WaitForChild("Monster") :: Model
 local wurzel = monster:WaitForChild("Wurzel") :: BasePart
 local erwischt = monster:WaitForChild("Erwischt") :: RemoteEvent
+local suche = map:WaitForChild("Schlüsselsuche")
 
 local strahl = RaycastParams.new()
 strahl.FilterType = Enum.RaycastFilterType.Exclude
@@ -1781,6 +1850,14 @@ end
 
 RunService.Heartbeat:Connect(function(dt: number)
 	local jetzt = os.clock()
+	if map:GetAttribute("Gewonnen") then
+		-- Runde vorbei: zurück in den Keller, nächste Runde beginnt mit Schonzeit.
+		ort = HOEHLE
+		weg = {}
+		ziel = nil
+		setze("Ruht")
+		ruheBis = jetzt + SCHONZEIT
+	end
 	if jetzt >= ruheBis then
 		if zustand == "Fang" then
 			ort = HOEHLE
@@ -1792,7 +1869,9 @@ RunService.Heartbeat:Connect(function(dt: number)
 				denken(jetzt)
 			end
 			if zustand ~= "Fang" and jetzt >= tuerBis then
-				gehe((if zustand == "Jagd" then TEMPO_JAGD else TEMPO_STREIFE) * math.min(dt, 0.1))
+				local gefunden = (suche:GetAttribute("Gefunden") :: number?) or 0
+				local streife = TEMPO_STREIFE + TEMPO_JE_SCHLUESSEL * gefunden
+				gehe((if zustand == "Jagd" then TEMPO_JAGD else streife) * math.min(dt, 0.1))
 			end
 		end
 	end
@@ -1971,6 +2050,278 @@ erwischt.OnClientEvent:Connect(function()
 		end
 	end
 end)
+]==])
+
+skript("Script", "Schluesselsuche", game:GetService("ServerScriptService"), [==[
+--!strict
+-- Schlüsselsuche: drei Schlüssel im Haus finden, dann das Gartentor aufschließen.
+-- Die Schlüssel zählen für alle Spieler gemeinsam und bleiben nach einem Fang erhalten.
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+
+---------------- Hier einstellen ----------------
+local NEUE_RUNDE_NACH = 12 -- Sekunden nach dem Sieg
+-------------------------------------------------
+
+type Schluessel = { modell: Model, orte: { CFrame }, prompt: ProximityPrompt }
+
+local map = Workspace:WaitForChild("HorrorHaus")
+local suche = map:WaitForChild("Schlüsselsuche")
+local hinweis = suche:WaitForChild("Hinweis") :: RemoteEvent
+local tor = suche:WaitForChild("Gartentor")
+local fluegelL = tor:WaitForChild("FlügelL") :: Model
+local fluegelR = tor:WaitForChild("FlügelR") :: Model
+local torPunkt = tor:WaitForChild("Torschloss") :: BasePart
+
+local zuL, zuR = fluegelL:GetPivot(), fluegelR:GetPivot()
+local schluessel: { Schluessel } = {}
+local gefunden = 0
+local gewonnen = false
+local rundenstart = os.clock()
+
+-- Prüft auf dem Server, dass der Spieler lebt und wirklich in der Nähe ist.
+local function darf(spieler: Player, ort: Vector3): boolean
+	local figur = spieler.Character
+	local mensch = figur and figur:FindFirstChildOfClass("Humanoid")
+	return figur ~= nil and mensch ~= nil and mensch.Health > 0 and (figur:GetPivot().Position - ort).Magnitude < 14
+end
+
+local function neuerPrompt(eltern: Instance, objekt: string, aktion: string, dauer: number, weite: number): ProximityPrompt
+	local p = Instance.new("ProximityPrompt")
+	p.ObjectText = objekt
+	p.ActionText = aktion
+	p.HoldDuration = dauer
+	p.MaxActivationDistance = weite
+	p.RequiresLineOfSight = false
+	p.Parent = eltern
+	return p
+end
+
+local torPrompt = neuerPrompt(torPunkt, "Gartentor", "Aufschließen", 1.5, 10)
+
+local function torWinkel(grad: number, sofort: boolean)
+	local wert = Instance.new("NumberValue")
+	local function stelle(w: number)
+		fluegelL:PivotTo(zuL * CFrame.Angles(0, math.rad(-w), 0)) -- nach außen
+		fluegelR:PivotTo(zuR * CFrame.Angles(0, math.rad(w), 0))
+	end
+	if sofort then
+		stelle(grad)
+		return
+	end
+	wert.Changed:Connect(stelle)
+	local tween = TweenService:Create(wert, TweenInfo.new(2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Value = grad })
+	tween:Play()
+end
+
+local function schloesser(sichtbar: boolean)
+	for _, teil in fluegelL:GetChildren() do
+		if teil:IsA("BasePart") and teil.Name == "Schloss" then
+			teil.Transparency = if sichtbar then 0 else 1
+		end
+	end
+end
+
+local function neueRunde()
+	gefunden = 0
+	gewonnen = false
+	rundenstart = os.clock()
+	for _, s in schluessel do
+		s.modell:PivotTo(s.orte[math.random(#s.orte)])
+		s.modell.Parent = suche
+		s.prompt.Enabled = true
+		suche:SetAttribute(s.modell.Name, false)
+	end
+	torWinkel(0, true)
+	schloesser(true)
+	torPrompt.Enabled = true
+	suche:SetAttribute("Gefunden", 0)
+	map:SetAttribute("Gewonnen", false)
+end
+
+for _, inst in (suche:WaitForChild("Schlüssel")):GetChildren() do
+	if inst:IsA("Model") and inst.PrimaryPart then
+		local orte: { CFrame } = {}
+		for _, ort in (suche:WaitForChild("Verstecke"):WaitForChild(inst.Name)):GetChildren() do
+			if ort:IsA("BasePart") then
+				table.insert(orte, ort.CFrame)
+			end
+		end
+		local s = { modell = inst, orte = orte, prompt = neuerPrompt(inst.PrimaryPart, inst:GetAttribute("Anzeige") :: string, "Nehmen", 0.4, 7) }
+		table.insert(schluessel, s)
+		s.prompt.Triggered:Connect(function(spieler: Player)
+			if gewonnen or not s.prompt.Enabled or not darf(spieler, inst:GetPivot().Position) then
+				return
+			end
+			s.prompt.Enabled = false
+			inst.Parent = nil
+			gefunden += 1
+			suche:SetAttribute(inst.Name, true)
+			suche:SetAttribute("Gefunden", gefunden)
+			local text = `{spieler.DisplayName} hat den Schlüssel gefunden: {inst:GetAttribute("Anzeige")}`
+			if gefunden == #schluessel then
+				text = "Alle Schlüssel gefunden! Lauf zum Gartentor!"
+			end
+			hinweis:FireAllClients(text)
+		end)
+	end
+end
+
+torPrompt.Triggered:Connect(function(spieler: Player)
+	if gewonnen or not darf(spieler, torPunkt.Position) then
+		return
+	end
+	if gefunden < #schluessel then
+		hinweis:FireClient(spieler, `Das Tor hat {#schluessel} Schlösser. Es fehlen noch {#schluessel - gefunden} Schlüssel.`)
+		return
+	end
+	gewonnen = true
+	torPrompt.Enabled = false
+	schloesser(false)
+	torWinkel(100, false)
+	suche:SetAttribute("Zeit", math.floor(os.clock() - rundenstart))
+	map:SetAttribute("Gewonnen", true)
+	task.wait(NEUE_RUNDE_NACH)
+	neueRunde()
+	for _, s in Players:GetPlayers() do
+		task.spawn(function()
+			s:LoadCharacter()
+		end)
+	end
+end)
+
+neueRunde()
+]==])
+
+skript("LocalScript", "SchluesselAnzeige", sps, [==[
+--!strict
+-- Anzeige der Schlüsselsuche: gefundene Schlüssel, Hinweise und Siegbildschirm.
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+
+local map = Workspace:WaitForChild("HorrorHaus")
+local suche = map:WaitForChild("Schlüsselsuche")
+local hinweis = suche:WaitForChild("Hinweis") :: RemoteEvent
+
+local SCHLUESSEL = {
+	{ name = "Keller", farbe = Color3.fromRGB(215, 60, 50) },
+	{ name = "Erdgeschoss", farbe = Color3.fromRGB(235, 185, 70) },
+	{ name = "Obergeschoss", farbe = Color3.fromRGB(110, 170, 235) },
+}
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "Schluesselsuche"
+gui.ResetOnSpawn = false
+gui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
+
+local function text(eltern: Instance, groesse: UDim2, ort: UDim2, maxPx: number): TextLabel
+	local t = Instance.new("TextLabel")
+	t.AnchorPoint = Vector2.new(0.5, 0)
+	t.Size = groesse
+	t.Position = ort
+	t.BackgroundTransparency = 1
+	t.TextColor3 = Color3.fromRGB(235, 228, 212)
+	t.TextStrokeTransparency = 0.4
+	t.FontFace = Font.fromEnum(Enum.Font.GothamMedium)
+	t.TextScaled = true
+	t.Text = ""
+	local grenze = Instance.new("UITextSizeConstraint")
+	grenze.MaxTextSize = maxPx
+	grenze.Parent = t
+	t.Parent = eltern
+	return t
+end
+
+-- Drei Felder oben in der Mitte, je Schlüssel eines
+local felder: { [string]: Frame } = {}
+for i, s in SCHLUESSEL do
+	local f = Instance.new("Frame")
+	f.AnchorPoint = Vector2.new(0.5, 0)
+	f.Position = UDim2.new(0.5, (i - 2) * 40, 0, 8)
+	f.Size = UDim2.fromOffset(28, 28)
+	f.BackgroundColor3 = s.farbe
+	local rund = Instance.new("UICorner")
+	rund.CornerRadius = UDim.new(0.5, 0)
+	rund.Parent = f
+	local rand = Instance.new("UIStroke")
+	rand.Color = s.farbe
+	rand.Thickness = 2
+	rand.Parent = f
+	f.Parent = gui
+	felder[s.name] = f
+end
+local aufgabe = text(gui, UDim2.new(0.8, 0, 0, 22), UDim2.new(0.5, 0, 0, 42), 18)
+local meldung = text(gui, UDim2.new(0.8, 0, 0, 34), UDim2.new(0.5, 0, 0.7, 0), 26)
+
+local function aktualisiere()
+	for name, f in felder do
+		f.BackgroundTransparency = if suche:GetAttribute(name) then 0 else 0.85
+	end
+	local n = (suche:GetAttribute("Gefunden") :: number?) or 0
+	aufgabe.Text = if n >= #SCHLUESSEL then "Schließ das Gartentor auf!" else `Schlüssel im Haus: {n} von {#SCHLUESSEL}`
+end
+suche.AttributeChanged:Connect(aktualisiere)
+aktualisiere()
+
+local nummer = 0
+local function zeige(inhalt: string, dauer: number)
+	nummer += 1
+	local meine = nummer
+	meldung.Text = inhalt
+	meldung.TextTransparency = 0
+	meldung.TextStrokeTransparency = 0.4
+	task.delay(dauer, function()
+		if meine == nummer then
+			TweenService:Create(meldung, TweenInfo.new(0.8), { TextTransparency = 1, TextStrokeTransparency = 1 }):Play()
+		end
+	end)
+end
+hinweis.OnClientEvent:Connect(function(inhalt: string)
+	zeige(inhalt, 4)
+end)
+zeige("Das Tor hinter dir ist verschlossen. Finde drei Schlüssel im Haus.", 8)
+
+-- Siegbildschirm
+local sieg = Instance.new("Frame")
+sieg.Size = UDim2.fromScale(1, 1)
+sieg.BackgroundColor3 = Color3.new(0, 0, 0)
+sieg.BackgroundTransparency = 1
+sieg.BorderSizePixel = 0
+sieg.Visible = false
+local siegGui = Instance.new("ScreenGui")
+siegGui.Name = "Sieg"
+siegGui.IgnoreGuiInset = true
+siegGui.ResetOnSpawn = false
+siegGui.DisplayOrder = 50
+sieg.Parent = siegGui
+siegGui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
+local titel = text(sieg, UDim2.new(0.9, 0, 0.16, 0), UDim2.fromScale(0.5, 0.34), 90)
+titel.FontFace = Font.fromEnum(Enum.Font.Creepster)
+titel.Text = "ENTKOMMEN"
+local zeit = text(sieg, UDim2.new(0.8, 0, 0.06, 0), UDim2.fromScale(0.5, 0.54), 28)
+
+local function siegAnzeige()
+	local an = map:GetAttribute("Gewonnen") == true
+	if an then
+		local s = (suche:GetAttribute("Zeit") :: number?) or 0
+		zeit.Text = string.format("Zeit: %d:%02d. Gleich beginnt eine neue Runde.", s // 60, s % 60)
+		sieg.Visible = true
+		task.wait(1.5) -- erst schwingt das Tor auf
+		if map:GetAttribute("Gewonnen") == true then
+			TweenService:Create(sieg, TweenInfo.new(1.5), { BackgroundTransparency = 0.15 }):Play()
+		end
+	elseif sieg.Visible then
+		sieg.Visible = false
+		sieg.BackgroundTransparency = 1
+		zeige("Neue Runde: Die Schlüssel sind neu versteckt.", 6)
+	end
+end
+map:GetAttributeChangedSignal("Gewonnen"):Connect(siegAnzeige)
+if map:GetAttribute("Gewonnen") == true then
+	siegAnzeige()
+end
 ]==])
 
 ChangeHistoryService:SetWaypoint("HorrorHaus gebaut")
