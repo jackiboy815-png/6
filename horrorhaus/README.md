@@ -1,25 +1,31 @@
 # Horrorhaus für Roblox Studio
 
 ![Vorschau](vorschau.png)
+![Monster](monster.png)
 
-Die Vorschau ist außerhalb von Roblox gerendert. In Studio sehen Licht, Materialien und Schrift anders aus.
+Die Bilder sind außerhalb von Roblox gerendert. In Studio sehen Licht, Materialien und Schrift anders aus.
 
-## Einbauen
+## Öffnen
 
-1. Roblox Studio öffnen, neues Projekt mit der Vorlage **Baseplate** anlegen.
-2. Die Command Bar einblenden (im Menü **Window** oder **View**, je nach Version).
-3. Den ganzen Inhalt von `HorrorHaus.luau` kopieren, in die Command Bar einfügen, Enter drücken.
-4. Mit **F5** testen, danach speichern.
-
-Das Skript ersetzt `Baseplate` und `SpawnLocation` der Vorlage sowie Himmel und Effekte in `Lighting`.
-Nicht in ein fertiges Spiel einfügen, ohne vorher zu speichern.
+`HorrorHaus.rbxl` enthält alles: Map, Monster, Licht und Skripte. Herunterladen, doppelklicken
+(oder in Studio **File > Open from File**) und mit **F5** testen.
 
 ## Steuerung
 
 - **E**: Türen öffnen und schließen
 - **F**: Taschenlampe an und aus (auf dem Handy der Knopf „Licht“)
 
-## Anpassen
+## Das Monster
 
-Farben stehen oben in der Tabelle `F`, die Räume im Abschnitt „Räume“. Danach das Skript
-erneut einfügen: der alte Bau wird ersetzt, eigene Änderungen im Modell `HorrorHaus` gehen dabei verloren.
+- Startet nach 20 Sekunden im Keller und streift durchs ganze Haus.
+- Sieht Spieler vor sich, hört Schritte in der Nähe und öffnet Türen.
+- Verlässt das Haus nie. Im Garten ist man sicher.
+- Flackern die Lampen stark, ist es in der Nähe.
+
+Tempo, Sichtweite usw. stehen oben im Skript `ServerScriptService > Monster`.
+
+## HorrorHaus.luau
+
+Das Bauskript hinter der Datei. Wird nur gebraucht, um die Map in ein anderes Projekt einzubauen:
+Inhalt in die Command Bar von Studio einfügen. Es ersetzt dort `Baseplate`, `SpawnLocation`,
+Himmel und Effekte in `Lighting` sowie einen früheren Bau.

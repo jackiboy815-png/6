@@ -1036,6 +1036,85 @@ local spawnpunkt = teil(garten, "Startpunkt", V(8, 0.2, 6), CFrame.new(0, 0.12, 
 spawnpunkt.Neutral = true
 spawnpunkt.Duration = 0
 
+---------------------------------------------------------------- Monster
+do
+	-- Das Gesicht zeigt nach -Z (Blickrichtung von CFrame.lookAt). Startet im Ritualraum.
+	local m = Instance.new("Model")
+	m.Name = "Monster"
+	m.Parent = map
+	local fuss = CFrame.new(0, KG, -15)
+	local w = teil(m, "Wurzel", V(1, 1, 1), fuss, F.schwarz, M.SmoothPlastic, { durch = 1, fest = false, schatten = false })
+	w.CanQuery = false
+	m.PrimaryPart = w
+	local figur = Instance.new("Model")
+	figur.Name = "Figur"
+	figur.Parent = m
+	local haut, knochen = rgb(58, 50, 50), rgb(176, 166, 146)
+
+	-- Jedes Glied ist ein eigenes Modell mit Drehpunkt im Gelenk.
+	local function glied(name, gx, gy, gz)
+		local g = Instance.new("Model")
+		g.Name = name
+		g.Parent = figur
+		local gelenk = fuss * CFrame.new(gx, gy, gz)
+		local d = teil(g, "Drehpunkt", V(0.2, 0.2, 0.2), gelenk, haut, M.SmoothPlastic, { durch = 1, fest = false, schatten = false })
+		d.CanQuery = false
+		g.PrimaryPart = d
+		return function(n, sx, sy, sz, px, py, pz, farbe, material, dreh, form)
+			local a = dreh or { 0, 0, 0 }
+			local t = teil(g, n, V(sx, sy, sz), gelenk * CFrame.new(px, py, pz) * CFrame.Angles(rad(a[1]), rad(a[2]), rad(a[3])),
+				farbe or haut, material or M.Slate, { fest = false, form = form })
+			t.CanQuery = false
+			return t
+		end
+	end
+
+	local rumpf = glied("Rumpf", 0, 0, 0)
+	rumpf("Becken", 1.3, 0.8, 0.9, 0, 3.4, 0)
+	rumpf("Bauch", 0.8, 1.2, 0.6, 0, 4.2, 0.05)
+	rumpf("Brust", 1.8, 1.5, 1, 0, 5.4, -0.05, nil, nil, { -10, 0, 0 })
+	for i = 0, 3 do
+		rumpf("Rippe", 1.5 - i * 0.15, 0.12, 0.1, 0, 5.8 - i * 0.32, -0.62 + i * 0.05, knochen)
+	end
+	rumpf("Hals", 0.45, 0.8, 0.45, 0, 6.3, -0.2, nil, nil, { -20, 0, 0 })
+
+	local kopf = glied("Kopf", 0, 6.5, -0.3)
+	kopf("Schädel", 1.3, 1.5, 1.3, 0, 0.7, 0, knochen, M.Limestone, nil, Enum.PartType.Ball)
+	kopf("Schädel", 0.95, 1.15, 0.8, 0, 0.55, -0.2, knochen, M.Limestone)
+	kopf("Maul", 0.6, 0.55, 0.06, 0, 0.3, -0.6, F.schwarz, M.SmoothPlastic)
+	for i = -2, 2 do
+		kopf("Zahn", 0.07, 0.2, 0.06, i * 0.12, 0.48, -0.63, F.weiss, M.SmoothPlastic)
+		kopf("Zahn", 0.07, 0.16, 0.06, i * 0.12, 0.12, -0.63, F.weiss, M.SmoothPlastic)
+	end
+	for _, v in { -1, 1 } do
+		kopf("Augenhöhle", 0.32, 0.34, 0.06, v * 0.24, 0.85, -0.61, F.schwarz, M.SmoothPlastic)
+		local auge = kopf("Auge", 0.12, 0.12, 0.08, v * 0.24, 0.85, -0.64, rgb(255, 40, 25), M.Neon)
+		auge.CastShadow = false
+		if v == 1 then
+			licht(auge, rgb(255, 45, 30), 9, 0.7)
+		end
+		kopf("Horn", 0.22, 0.9, 0.22, v * 0.6, 1.5, 0.1, F.schwarz, M.Slate, { 0, 0, -v * 35 })
+		kopf("Horn", 0.14, 0.7, 0.14, v * 0.82, 2.1, 0.1, F.schwarz, M.Slate, { 0, 0, v * 8 })
+	end
+
+	for n, v in { L = -1, R = 1 } do
+		local arm = glied("Arm" .. n, v * 1.1, 5.9, -0.1)
+		arm("Oberarm", 0.4, 2, 0.4, 0, -0.9, 0)
+		arm("Unterarm", 0.32, 2, 0.32, 0, -2.6, -0.2, nil, nil, { 12, 0, 0 })
+		for i = -1, 1 do
+			arm("Kralle", 0.1, 0.9, 0.1, i * 0.15, -3.95, -0.45, knochen, M.Limestone, { 14, 0, i * 9 })
+		end
+		local bein = glied("Bein" .. n, v * 0.42, 3.2, 0)
+		bein("Oberschenkel", 0.5, 1.7, 0.5, 0, -0.8, 0)
+		bein("Unterschenkel", 0.36, 1.6, 0.36, 0, -2.3, 0)
+		bein("Fuß", 0.5, 0.2, 1.1, 0, -3.08, -0.25)
+	end
+
+	local e = Instance.new("RemoteEvent")
+	e.Name = "Erwischt"
+	e.Parent = m
+end
+
 ---------------------------------------------------------------- Licht und Stimmung
 local L = game:GetService("Lighting")
 L.ClockTime = 0.3
@@ -1124,12 +1203,13 @@ local function einrichten(inst: Instance)
 	prompt.RequiresLineOfSight = false
 	prompt.Parent = blatt
 
-	prompt.Triggered:Connect(function()
+	local function umschalten()
 		if bewegt then
 			return
 		end
 		bewegt = true
 		offen = not offen
+		tuer:SetAttribute("Offen", offen)
 		-- Während der Bewegung durchlässig, damit niemand eingeklemmt wird.
 		blatt.CanCollide = false
 		local tween = TweenService:Create(fortschritt, INFO, { Value = if offen then 1 else 0 })
@@ -1138,6 +1218,13 @@ local function einrichten(inst: Instance)
 		blatt.CanCollide = true
 		prompt.ActionText = if offen then "Schließen" else "Öffnen"
 		bewegt = false
+	end
+	prompt.Triggered:Connect(umschalten)
+	-- Das Monster-Skript setzt dieses Attribut, wenn es vor der Tür steht.
+	tuer:GetAttributeChangedSignal("MonsterOeffnet"):Connect(function()
+		if not offen then
+			umschalten()
+		end
 	end)
 end
 
@@ -1265,8 +1352,13 @@ RunService.Heartbeat:Connect(function()
 	for _, k in kerzen do
 		k.licht.Brightness = k.staerke * (0.8 + 0.4 * math.noise(t * 3, k.versatz))
 	end
+	local haus = workspace:FindFirstChild("HorrorHaus")
+	local monster = haus and haus:FindFirstChild("Monster")
+	local wurzel = monster and monster:FindFirstChild("Wurzel")
 	for _, l in lampen do
-		if t > l.ausBis and math.random() < 0.006 then
+		-- In der Nähe des Monsters spielen die Lampen verrückt.
+		local nah = l.teil and wurzel and wurzel:IsA("BasePart") and (l.teil.Position - wurzel.Position).Magnitude < 24
+		if t > l.ausBis and math.random() < (if nah then 0.12 else 0.006) then
 			l.ausBis = t + 0.05 + math.random() * 0.35
 		end
 		local an = t > l.ausBis
@@ -1312,6 +1404,571 @@ end
 beobachte("Erscheinung", function(inst)
 	if inst:IsA("Model") then
 		task.spawn(erscheinung, inst)
+	end
+end)
+]==])
+
+skript("Script", "Monster", game:GetService("ServerScriptService"), [==[
+--!strict
+-- Monster: streift durchs Haus, sieht und hört Spieler, jagt sie und öffnet dabei Türen.
+-- Es verlässt das Haus nie, der Garten ist sicher. Alles Wichtige entscheidet der Server.
+local CollectionService = game:GetService("CollectionService")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+
+---------------- Hier einstellen ----------------
+local TEMPO_STREIFE = 7
+local TEMPO_JAGD = 12.5 -- Spieler laufen 13
+local SICHTWEITE = 45
+local HOERWEITE = 14
+local FANGWEITE = 4.5
+local VERGISST_NACH = 5 -- Sekunden ohne Sichtkontakt
+local SCHONZEIT = 20 -- Sekunden Ruhe nach dem Spielstart
+local PAUSE_NACH_FANG = 10
+local PAUSE_AN_TUER = 0.7
+
+-- Wegpunkte: Name = { x, Fußboden, z }
+local PUNKTE: { [string]: { number } } = {
+	-- Erdgeschoss
+	e1 = { 3, 1, 24 }, e2 = { 3, 1, 18 }, e3 = { 4.5, 1, 4 }, e4 = { 4.5, 1, -15 }, e5 = { 4, 1, -22 },
+	w0 = { -9, 1, 18 }, w1 = { -15, 1, 18 }, w2 = { -15, 1, 24 }, w3 = { -27, 1, 25 }, w4 = { -15, 1, 8.2 }, w5 = { -24, 1, 6 },
+	d1 = { -24, 1, -5 }, d2 = { -16, 1, -7 }, d3 = { -16, 1, -22 }, d4 = { -9, 1, -22 },
+	b0 = { 9, 1, 18 }, b1 = { 16, 1, 18 }, b2 = { 24, 1, 17 }, b3 = { 15.5, 1, 7 }, b4 = { 24, 1, 6.5 }, b5 = { 34, 1, 8 }, b6 = { 35, 1, 17 },
+	k0 = { 9, 1, -15 }, k1 = { 16, 1, -15 }, k2 = { 17, 1, -22 }, k3 = { 27.5, 1, -22 }, k4 = { 27.5, 1, -9 },
+	-- Keller
+	c0 = { 28, 1, -3.5 }, c1 = { 35.7, 1, -3.5 }, c2 = { 35.7, -13, -26.5 }, c3 = { 35.7, -13, -28.2 }, c4 = { 28, -13, -27.5 },
+	c5 = { 22, -13, -22 }, c6 = { 19, -13, -15 }, r0 = { 9, -13, -15 }, r1 = { 0, -13, -15 }, r2 = { 0, -13, -25 }, r3 = { 1, -13, -5 },
+	-- Obergeschoss
+	t0 = { -7.2, 1, 9.5 }, t1 = { -7.2, 16, -14.5 }, t2 = { -7.2, 16, -21 },
+	o1 = { 4.5, 16, -21 }, o2 = { 4.5, 16, -15 }, o3 = { 4.5, 16, 4 }, o4 = { 4.5, 16, 18 }, o5 = { -9, 16, 18 },
+	s1 = { -16, 16, 18 }, s2 = { -24, 16, 11 }, s3 = { -26, 16, -2 }, s4 = { -24, 16, 26 },
+	x1 = { -16, 16, -22 }, x2 = { -26, 16, -16 },
+	i0 = { 9, 16, 18 }, i1 = { 16, 16, 18 }, i2 = { 18, 16, 7 }, i3 = { 32, 16, 7 }, i4 = { 31, 16, 20 },
+	p0 = { 9, 16, -15 }, p1 = { 16, 16, -15 }, p2 = { 20, 16, -19 }, p3 = { 33, 16, -18.5 }, p4 = { 33, 16, -6 }, p5 = { 19, 16, -6 },
+}
+local KANTEN = {
+	"e1 e2", "e2 e3", "e3 e4", "e4 e5", "e2 w0", "w0 w1", "w1 w2", "w2 w3", "w1 w4", "w4 w5", "w5 d1", "d1 d2", "d2 d3", "d3 d4", "d4 e5",
+	"e2 b0", "b0 b1", "b1 b2", "b1 b3", "b3 b4", "b4 b5", "b5 b6", "b6 b2", "e4 k0", "k0 k1", "k1 k2", "k2 k3", "k3 k4",
+	"k4 c0", "c0 c1", "c1 c2", "c2 c3", "c3 c4", "c4 c5", "c5 c6", "c6 r0", "r0 r1", "r1 r2", "r1 r3",
+	"e2 t0", "t0 t1", "t1 t2", "t2 o1", "o1 o2", "o2 o3", "o3 o4", "o4 o5", "o5 s1", "s1 s2", "s2 s3", "s1 s4",
+	"t2 x1", "x1 x2", "o4 i0", "i0 i1", "i1 i2", "i2 i3", "i3 i4", "i1 i4", "o2 p0", "p0 p1", "p1 p2", "p2 p3", "p3 p4", "p4 p5", "p5 p1",
+}
+-------------------------------------------------
+
+type Kante = { a: string, b: string }
+local orte: { [string]: Vector3 } = {}
+local namen: { string } = {}
+local nachbarn: { [string]: { string } } = {}
+local kanten: { Kante } = {}
+for name, p in PUNKTE do
+	orte[name] = Vector3.new(p[1], p[2], p[3])
+	nachbarn[name] = {}
+	table.insert(namen, name)
+end
+for _, text in KANTEN do
+	local teile = string.split(text, " ")
+	local a, b = teile[1], teile[2]
+	table.insert(kanten, { a = a, b = b })
+	table.insert(nachbarn[a], b)
+	table.insert(nachbarn[b], a)
+end
+
+local map = Workspace:WaitForChild("HorrorHaus")
+local monster = map:WaitForChild("Monster") :: Model
+local wurzel = monster:WaitForChild("Wurzel") :: BasePart
+local erwischt = monster:WaitForChild("Erwischt") :: RemoteEvent
+
+local strahl = RaycastParams.new()
+strahl.FilterType = Enum.RaycastFilterType.Exclude
+strahl.RespectCanCollide = true
+
+local function frei(von: Vector3, nach: Vector3, hoehe: number): boolean
+	local h = Vector3.new(0, hoehe, 0)
+	return Workspace:Raycast(von + h, nach - von, strahl) == nil
+end
+
+-- Alle Orte sind Fußpunkte. Kürzester Weg über die Wegpunkte:
+local function strecke(start: string): ({ [string]: number }, { [string]: string })
+	local dist: { [string]: number } = { [start] = 0 }
+	local vorher: { [string]: string } = {}
+	local fertig: { [string]: boolean } = {}
+	while true do
+		local bester: string? = nil
+		for name, d in dist do
+			if not fertig[name] and (bester == nil or d < dist[bester]) then
+				bester = name
+			end
+		end
+		if bester == nil then
+			return dist, vorher
+		end
+		fertig[bester] = true
+		for _, n in nachbarn[bester] do
+			local d = dist[bester] + (orte[n] - orte[bester]).Magnitude
+			if dist[n] == nil or d < dist[n] then
+				dist[n] = d
+				vorher[n] = bester
+			end
+		end
+	end
+end
+
+-- Nächste Stelle im Wegenetz, möglichst ohne Wand dazwischen.
+local function imNetz(ort: Vector3): (Kante, Vector3)
+	local liste: { { kante: Kante, punkt: Vector3, d: number } } = {}
+	for _, k in kanten do
+		local a, b = orte[k.a], orte[k.b]
+		local ab = b - a
+		local t = math.clamp((ort - a):Dot(ab) / ab:Dot(ab), 0, 1)
+		local punkt = a + ab * t
+		local v = ort - punkt
+		table.insert(liste, { kante = k, punkt = punkt, d = Vector3.new(v.X, v.Y * 4, v.Z).Magnitude })
+	end
+	table.sort(liste, function(x, y)
+		return x.d < y.d
+	end)
+	for i = 1, 5 do
+		if liste[i].d < 0.5 or frei(ort, liste[i].punkt, 2.5) then
+			return liste[i].kante, liste[i].punkt
+		end
+	end
+	return liste[1].kante, liste[1].punkt
+end
+
+local function wegNach(von: Vector3, nach: Vector3): { Vector3 }
+	local kv, pv = imNetz(von)
+	local kn, pn = imNetz(nach)
+	if kv == kn then
+		return { pv, pn }
+	end
+	local besterWeg: { Vector3 } = { pv }
+	local besteLaenge = math.huge
+	for _, start in { kv.a, kv.b } do
+		local dist, vorher = strecke(start)
+		for _, ende in { kn.a, kn.b } do
+			local l = (orte[start] - pv).Magnitude + (dist[ende] or math.huge) + (pn - orte[ende]).Magnitude
+			if l < besteLaenge then
+				besteLaenge = l
+				local weg = { pn }
+				local n: string? = ende
+				while n do
+					table.insert(weg, 1, orte[n])
+					n = vorher[n]
+				end
+				table.insert(weg, 1, pv)
+				besterWeg = weg
+			end
+		end
+	end
+	return besterWeg
+end
+
+---------------- Spieler ----------------
+type Ziel = { spieler: Player, mensch: Humanoid, rumpf: BasePart, fuss: Vector3 }
+
+local function imHaus(p: Vector3): boolean
+	return math.abs(p.X) < 40 and math.abs(p.Z) < 30 and p.Y > -14 and p.Y < 30
+end
+
+local function zieleImHaus(): { Ziel }
+	local liste: { Ziel } = {}
+	local ignorieren: { Instance } = { monster }
+	for _, spieler in Players:GetPlayers() do
+		local figur = spieler.Character
+		if figur then
+			table.insert(ignorieren, figur)
+			local mensch = figur:FindFirstChildOfClass("Humanoid")
+			local rumpf = figur:FindFirstChild("HumanoidRootPart")
+			if mensch and mensch.Health > 0 and rumpf and rumpf:IsA("BasePart") and imHaus(rumpf.Position) then
+				local fuss = rumpf.Position - Vector3.new(0, mensch.HipHeight + rumpf.Size.Y / 2, 0)
+				table.insert(liste, { spieler = spieler, mensch = mensch, rumpf = rumpf, fuss = fuss })
+			end
+		end
+	end
+	strahl.FilterDescendantsInstances = ignorieren
+	return liste
+end
+
+---------------- Türen ----------------
+type Tuer = { modell: Model, mitte: Vector3 }
+local tueren: { Tuer } = {}
+for _, inst in CollectionService:GetTagged("HorrorTuer") do
+	local blatt = inst:FindFirstChild("Blatt")
+	if inst:IsA("Model") and blatt and blatt:IsA("BasePart") then
+		table.insert(tueren, { modell = inst, mitte = blatt.Position })
+	end
+end
+
+-- Öffnet eine geschlossene Tür direkt vor dem Monster.
+local function tuerImWeg(ort: Vector3, richtung: Vector3): boolean
+	for _, t in tueren do
+		local v = t.mitte - ort
+		if math.abs(v.Y - 4) < 4 and not t.modell:GetAttribute("Offen") then
+			local flach = Vector3.new(v.X, 0, v.Z)
+			if flach.Magnitude < 3.5 and flach:Dot(richtung) > 0 then
+				t.modell:SetAttribute("MonsterOeffnet", os.clock())
+				return true
+			end
+		end
+	end
+	return false
+end
+
+---------------- Verhalten ----------------
+local HOEHLE = orte.r1
+local ort = HOEHLE
+local blick = Vector3.new(1, 0, 0)
+local zustand = ""
+local weg: { Vector3 } = {}
+local ziel: Player? = nil
+local direkt = false -- läuft gerade abseits des Wegenetzes geradeaus
+local zuletztGesehen = 0
+local letzterOrt = HOEHLE -- wo das Ziel zuletzt bemerkt wurde
+local ruheBis = os.clock() + SCHONZEIT
+local tuerBis = 0
+local naechstesDenken = 0
+
+local function setze(neu: string)
+	if zustand ~= neu then
+		zustand = neu
+		monster:SetAttribute("Zustand", neu)
+	end
+end
+setze("Ruht")
+
+local function gehe(schritt: number)
+	while schritt > 0 and weg[1] do
+		local v = weg[1] - ort
+		local laenge = v.Magnitude
+		local flach = Vector3.new(v.X, 0, v.Z)
+		if flach.Magnitude > 0.05 then
+			blick = flach.Unit
+			if tuerImWeg(ort, blick) then
+				tuerBis = os.clock() + PAUSE_AN_TUER
+				return
+			end
+		end
+		if laenge <= schritt then
+			ort = weg[1]
+			table.remove(weg, 1)
+			schritt -= laenge
+		else
+			ort += v.Unit * schritt
+			schritt = 0
+		end
+	end
+end
+
+local function fange(z: Ziel)
+	setze("Fang")
+	weg = {}
+	ziel = nil
+	ruheBis = os.clock() + 1.6
+	z.rumpf.Anchored = true
+	erwischt:FireClient(z.spieler)
+	task.delay(1.4, function()
+		z.mensch.Health = 0
+	end)
+end
+
+local function denken(jetzt: number)
+	local ziele = zieleImHaus()
+
+	-- Bestes sichtbares Ziel suchen
+	local gesehen: Ziel? = nil
+	local nah = SICHTWEITE
+	for _, z in ziele do
+		local v = z.fuss - ort
+		local d = v.Magnitude
+		if d < nah and frei(ort, z.fuss, 3) then
+			local flach = Vector3.new(v.X, 0, v.Z)
+			local vorne = flach.Magnitude < 0.1 or blick:Dot(flach.Unit) > 0.35
+			if vorne or d < 9 or ziel == z.spieler then
+				gesehen = z
+				nah = d
+			end
+		end
+	end
+
+	if gesehen then
+		if nah < FANGWEITE then
+			fange(gesehen)
+			return
+		end
+		ziel = gesehen.spieler
+		zuletztGesehen = jetzt
+		letzterOrt = gesehen.fuss
+		direkt = false
+		setze("Jagd")
+		-- Freie Bahn auf gleicher Ebene: direkt hin. Sonst über das Wegenetz.
+		if math.abs(gesehen.fuss.Y - ort.Y) < 1.5 and frei(ort, gesehen.fuss, 1.2) then
+			weg = { Vector3.new(gesehen.fuss.X, ort.Y, gesehen.fuss.Z) }
+		else
+			weg = wegNach(ort, gesehen.fuss)
+			-- Steht der Spieler abseits der Wege (Ecke, Möbelstück) und bringt das Netz
+			-- das Monster nicht näher heran, geht es trotzdem direkt auf ihn zu.
+			local function flach(v: Vector3): number
+				return Vector3.new(v.X, 0, v.Z).Magnitude
+			end
+			local rest = flach(gesehen.fuss - ort)
+			if math.abs(gesehen.fuss.Y - ort.Y) < 8 and rest <= flach(gesehen.fuss - weg[#weg]) + 1 then
+				weg = { Vector3.new(gesehen.fuss.X, ort.Y, gesehen.fuss.Z) }
+				direkt = true
+				if rest < 2.5 then
+					fange(gesehen)
+				end
+			end
+		end
+		return
+	end
+
+	if zustand == "Jagd" then
+		-- Nur kurz verdeckt, etwa durch eine Stuhllehne: Richtung halten.
+		if direkt and jetzt - zuletztGesehen < 1.5 then
+			for _, z in ziele do
+				local v = z.fuss - ort
+				if z.spieler == ziel and math.abs(v.Y) < 8 and Vector3.new(v.X, 0, v.Z).Magnitude < 2.5 then
+					fange(z) -- steht direkt über dem Monster, etwa auf einem Tisch
+					return
+				end
+			end
+			return
+		end
+		-- Kurz weiß es noch, wohin das Ziel gelaufen ist, danach sucht es am letzten Ort.
+		local nochDa = false
+		for _, z in ziele do
+			if z.spieler == ziel then
+				nochDa = true
+				if jetzt - zuletztGesehen < 1.5 then
+					letzterOrt = z.fuss
+				end
+			end
+		end
+		if not nochDa or jetzt - zuletztGesehen > VERGISST_NACH then
+			ziel = nil
+			setze("Suche")
+		end
+		weg = wegNach(ort, letzterOrt)
+		return
+	end
+
+	-- Schritte in der Nähe hören, auch durch Wände
+	for _, z in ziele do
+		if z.mensch.MoveDirection.Magnitude > 0.1 and math.abs(z.fuss.Y - ort.Y) < 6 and (z.fuss - ort).Magnitude < HOERWEITE then
+			setze("Suche")
+			weg = wegNach(ort, z.fuss)
+			return
+		end
+	end
+
+	if #weg == 0 then
+		if zustand == "Suche" then
+			setze("Streife")
+			ruheBis = jetzt + 1.5 -- kurz umsehen
+			return
+		end
+		setze("Streife")
+		local nach = orte[namen[math.random(#namen)]]
+		-- Manchmal zieht es das Monster in die Nähe eines Spielers.
+		if #ziele > 0 and math.random() < 0.4 then
+			local _, punkt = imNetz(ziele[math.random(#ziele)].fuss)
+			nach = punkt
+		end
+		weg = wegNach(ort, nach)
+	end
+end
+
+RunService.Heartbeat:Connect(function(dt: number)
+	local jetzt = os.clock()
+	if jetzt >= ruheBis then
+		if zustand == "Fang" then
+			ort = HOEHLE
+			setze("Ruht")
+			ruheBis = jetzt + PAUSE_NACH_FANG
+		else
+			if jetzt >= naechstesDenken then
+				naechstesDenken = jetzt + 0.2
+				denken(jetzt)
+			end
+			if zustand ~= "Fang" and jetzt >= tuerBis then
+				gehe((if zustand == "Jagd" then TEMPO_JAGD else TEMPO_STREIFE) * math.min(dt, 0.1))
+			end
+		end
+	end
+	local neu = CFrame.lookAt(ort, ort + blick)
+	if wurzel.CFrame ~= neu then
+		wurzel.CFrame = neu
+	end
+end)
+]==])
+
+skript("LocalScript", "MonsterAnzeige", sps, [==[
+--!strict
+-- Zeigt das Monster flüssig an, spielt Schritte und den Schreckmoment ab.
+-- Der Server bewegt nur den unsichtbaren Teil "Wurzel", die Figur folgt ihm hier.
+local Lighting = game:GetService("Lighting")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+
+local spieler = Players.LocalPlayer
+local monster = Workspace:WaitForChild("HorrorHaus"):WaitForChild("Monster") :: Model
+local wurzel = monster:WaitForChild("Wurzel") :: BasePart
+local figur = monster:WaitForChild("Figur") :: Model
+local erwischt = monster:WaitForChild("Erwischt") :: RemoteEvent
+
+-- Drehpunkt jedes Körperteils relativ zum Fußpunkt
+local GLIEDER = { "Rumpf", "Kopf", "ArmL", "ArmR", "BeinL", "BeinR" }
+local SCHWUNG: { [string]: number } = { ArmL = 1, ArmR = -1, BeinL = -1, BeinR = 1 }
+local modelle: { [string]: Model } = {}
+local versatz: { [string]: CFrame } = {}
+for _, name in GLIEDER do
+	modelle[name] = figur:WaitForChild(name) :: Model
+end
+local ruhe = modelle.Rumpf:GetPivot()
+for name, m in modelle do
+	versatz[name] = ruhe:ToObjectSpace(m:GetPivot())
+end
+
+local function stelle(teile: { [string]: Model }, basis: CFrame, phase: number, weite: number, armeHoch: number)
+	local t = os.clock()
+	for name, m in teile do
+		local winkel = (SCHWUNG[name] or 0) * math.sin(phase) * weite
+		if name == "ArmL" or name == "ArmR" then
+			winkel = winkel * (1 - armeHoch * 0.7) + armeHoch * 1.35
+		end
+		local neigung = if name == "Kopf" then 0.18 * math.sin(t * 1.3) + 0.1 * math.noise(t * 6) else 0
+		m:PivotTo(basis * versatz[name] * CFrame.Angles(winkel, 0, neigung))
+	end
+end
+
+local schritt = Instance.new("Sound")
+schritt.Name = "Schritt"
+schritt.SoundId = "rbxasset://sounds/action_footsteps_plastic.mp3" -- in Roblox enthalten
+schritt.PlaybackSpeed = 0.55
+schritt.Volume = 1.6
+schritt.RollOffMode = Enum.RollOffMode.InverseTapered
+schritt.RollOffMinDistance = 8
+schritt.RollOffMaxDistance = 65
+schritt.TimePosition = 0
+schritt.Parent = wurzel
+
+local naehe = Instance.new("ColorCorrectionEffect")
+naehe.Name = "MonsterNaehe"
+naehe.Parent = Lighting
+
+local basis = wurzel.CFrame
+local phase = 0
+local arme = 0
+local letzterSchritt = 0
+
+RunService.RenderStepped:Connect(function(dt: number)
+	local soll = wurzel.CFrame
+	local vorher = basis.Position
+	if (soll.Position - vorher).Magnitude > 15 then
+		basis = soll -- nach einem Fang zurück in die Höhle gesprungen
+	else
+		basis = basis:Lerp(soll, 1 - math.exp(-10 * dt))
+	end
+	local weglaenge = math.min((basis.Position - vorher).Magnitude, 2)
+	phase += weglaenge * 0.75
+	local jagd = monster:GetAttribute("Zustand") == "Jagd"
+	arme += ((if jagd then 1 else 0) - arme) * math.min(1, dt * 5)
+	local laeuft = math.min(1, weglaenge / math.max(dt, 0.001) / 5)
+	stelle(modelle, basis, phase, 0.65 * laeuft, arme)
+
+	local nummer = math.floor(phase / math.pi)
+	if nummer ~= letzterSchritt then
+		letzterSchritt = nummer
+		schritt:Play()
+		task.delay(0.35, function()
+			if math.floor(phase / math.pi) == nummer then
+				schritt:Stop()
+			end
+		end)
+	end
+
+	-- Rötliches Pulsieren, wenn man gejagt wird und das Monster nah ist
+	local kamera = Workspace.CurrentCamera
+	local staerke = 0
+	if kamera and jagd then
+		staerke = math.clamp(1 - (kamera.CFrame.Position - basis.Position).Magnitude / 45, 0, 1)
+	end
+	local puls = staerke * (0.7 + 0.3 * math.sin(os.clock() * 8))
+	naehe.TintColor = Color3.new(1, 1 - 0.45 * puls, 1 - 0.45 * puls)
+	naehe.Contrast = 0.2 * puls
+end)
+
+erwischt.OnClientEvent:Connect(function()
+	local kamera = Workspace.CurrentCamera
+	if not kamera then
+		return
+	end
+	local kopie = figur:Clone()
+	local teile: { [string]: Model } = {}
+	for _, name in GLIEDER do
+		teile[name] = kopie:FindFirstChild(name) :: Model
+	end
+	local licht = Instance.new("PointLight")
+	licht.Color = Color3.fromRGB(255, 120, 100)
+	licht.Range = 8
+	licht.Brightness = 1.5
+	local halter = Instance.new("Part")
+	halter.Size = Vector3.new(0.2, 0.2, 0.2)
+	halter.Transparency = 1
+	halter.Anchored = true
+	halter.CanCollide = false
+	halter.CanQuery = false
+	licht.Parent = halter
+	halter.Parent = kopie
+	kopie.Parent = Workspace
+
+	local gui = Instance.new("ScreenGui")
+	gui.IgnoreGuiInset = true
+	gui.ResetOnSpawn = false
+	gui.DisplayOrder = 100
+	local schwarz = Instance.new("Frame")
+	schwarz.Size = UDim2.fromScale(1, 1)
+	schwarz.BackgroundColor3 = Color3.new(0, 0, 0)
+	schwarz.BackgroundTransparency = 1
+	schwarz.BorderSizePixel = 0
+	schwarz.Parent = gui
+	gui.Parent = spieler:WaitForChild("PlayerGui")
+
+	local blick = kamera.CFrame
+	local _, gier = blick:ToOrientation()
+	blick = CFrame.new(blick.Position) * CFrame.Angles(0, gier, 0)
+	kamera.CameraType = Enum.CameraType.Scriptable
+	local kopfhoehe = versatz.Kopf.Position.Y + 0.8
+	local start = os.clock()
+	local verbindung = RunService.RenderStepped:Connect(function()
+		local t = os.clock() - start
+		local abstand = 1.9 + 3.5 * math.max(0, 1 - t / 0.25)
+		local wackeln = CFrame.Angles(math.random() * 0.04 - 0.02, math.random() * 0.04 - 0.02, math.random() * 0.06 - 0.03)
+		kamera.CameraType = Enum.CameraType.Scriptable
+		kamera.CFrame = blick * wackeln
+		halter.CFrame = blick * CFrame.new(0, 0.5, -0.3)
+		stelle(teile, blick * CFrame.new(0, -kopfhoehe, -abstand) * CFrame.Angles(0, math.pi, 0), 0, 0, 1)
+		schwarz.BackgroundTransparency = 1 - math.clamp((t - 1.1) / 0.25, 0, 1)
+	end)
+
+	-- Warten, bis der Spieler neu erscheint, höchstens 12 Sekunden
+	local alte = spieler.Character
+	while os.clock() - start < 12 and (spieler.Character == alte or spieler.Character == nil) do
+		task.wait(0.1)
+	end
+	verbindung:Disconnect()
+	kopie:Destroy()
+	gui:Destroy()
+	local jetzige = Workspace.CurrentCamera
+	if jetzige then
+		jetzige.CameraType = Enum.CameraType.Custom
+		local neue = spieler.Character
+		local mensch = neue and neue:WaitForChild("Humanoid", 5)
+		if mensch and mensch:IsA("Humanoid") then
+			jetzige.CameraSubject = mensch
+		end
 	end
 end)
 ]==])
