@@ -1,0 +1,2383 @@
+<?xml version="1.0" encoding="utf-8"?><roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4"><Meta name="ExplicitAutoJoints">true</Meta><External>null</External><External>nil</External><Item class="ServerScriptService" referent="RBXFF518F8FC3D5465992A3F5CC39DFA4B5"><Properties><string name="Name">ServerScriptService</string></Properties><Item class="Script" referent="RBX4F2CD2D0629E4EA1A432A0287DF44401"><Properties><string name="Name">Server</string><bool name="Disabled">false</bool><ProtectedString name="Source"><![CDATA[-- Einstieg des Servers. Lädt alle Systeme und startet sie in zwei Phasen:
+-- erst init (verdrahten, keine Schleifen) für alle, danach start (Schleifen) für alle.
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+-- Figuren laden wir selbst (Lobby, Absprung). Roblox soll das nicht automatisch tun.
+Players.CharacterAutoLoads = false
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local ctx = {
+	Config = require(Shared:WaitForChild("Config")),
+	Rules = require(Shared:WaitForChild("Rules")),
+}
+
+local Systems = script:WaitForChild("Systems")
+local order = { "Net", "PlayerState", "Island", "Pickups", "Combat", "Building", "Zone", "Match" }
+
+for _, name in ipairs(order) do
+	ctx[name] = require(Systems:WaitForChild(name))
+end
+
+for _, name in ipairs(order) do
+	local system = ctx[name]
+	if type(system.init) == "function" then
+		system.init(ctx)
+	end
+end
+
+for _, name in ipairs(order) do
+	local system = ctx[name]
+	if type(system.start) == "function" then
+		task.spawn(system.start)
+	end
+end
+]]></ProtectedString></Properties><Item class="Folder" referent="RBXF8BA3F5D637740928224EFBB38F523C7"><Properties><string name="Name">Systems</string></Properties><Item class="ModuleScript" referent="RBX616BA8DB143242948331A346F4ED4ABF"><Properties><string name="Name">Building</string><bool name="Disabled">false</bool><ProtectedString name="Source"><![CDATA[-- Bauen: Wand, Boden und Rampe aus Material. Der Server rechnet Lage, Kosten und Platz aus.
+local Workspace = game:GetService("Workspace")
+
+local Building = {}
+
+local ctx
+local config
+local rules
+local net
+local playerState
+local folder
+
+local KINDS = { Wand = true, Boden = true, Rampe = true }
+
+-- Nur vier Richtungen, damit Bauteile am Raster stehen.
+local function flatDir(dir)
+	if math.abs(dir.X) > math.abs(dir.Z) then
+		return Vector3.new(dir.X >= 0 and 1 or -1, 0, 0)
+	end
+	return Vector3.new(0, 0, dir.Z >= 0 and 1 or -1)
+end
+
+-- Lage (CFrame) und Größe eines Bauteils, abhängig von der getroffenen Stelle.
+local function layout(kind, hit, dir)
+	local g = config.Materials.Grid
+	local p = hit.Position
+	local x = rules.snap(p.X, g)
+	local z = rules.snap(p.Z, g)
+	local f = flatDir(dir)
+	if kind == "Boden" then
+		local pos = Vector3.new(x, math.floor(p.Y + 0.5) + 0.5, z)
+		return CFrame.new(pos), Vector3.new(g, 1, g)
+	elseif kind == "Wand" then
+		local pos = Vector3.new(x, math.floor(p.Y) + 5, z)
+		return CFrame.lookAt(pos, pos + f), Vector3.new(g, 10, 1)
+	end
+	local pos = Vector3.new(x, math.floor(p.Y) + 2, z)
+	return CFrame.lookAt(pos, pos + f), Vector3.new(g, 4, g)
+end
+
+-- Passt ein Bauteil hierher? Nein, wenn ein Spieler oder ein anderes Bauteil im Weg ist.
+local function fits(cf, size)
+	local params = OverlapParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = {}
+	local parts = workspace:GetPartBoundsInBox(cf, size * 0.9, params)
+	for _, part in ipairs(parts) do
+		if part:GetAttribute("Struktur") then
+			return false
+		end
+		local model = part:FindFirstAncestorOfClass("Model")
+		if model and model:FindFirstChildOfClass("Humanoid") then
+			return false
+		end
+	end
+	return true
+end
+
+local function onBuild(player, kind, rawDir)
+	if type(kind) ~= "string" or not KINDS[kind] then
+		return
+	end
+	local dir = net.unitDir(rawDir)
+	if not dir then
+		return
+	end
+	local state = playerState.get(player)
+	if not state or not state.Alive or state.Out then
+		return
+	end
+	if ctx.Match.phase() ~= "Fight" then
+		return
+	end
+	local now = os.clock()
+	if now - state.LastBuild < config.Player.BuildCooldown then
+		return
+	end
+	state.LastBuild = now
+	local cost = config.Materials.Cost[kind]
+	if state.Materials < cost then
+		playerState.notice(state, "Zu wenig Material (" .. cost .. " nötig).", "warn")
+		return
+	end
+	local char = player.Character
+	local head = char and char:FindFirstChild("Head")
+	if not head then
+		return
+	end
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { char }
+	local hit = workspace:Raycast(head.Position, dir * config.Materials.MaxDistance, params)
+	if not hit then
+		playerState.notice(state, "Hier ist kein Platz zum Bauen.", "warn")
+		return
+	end
+	local cf, size = layout(kind, hit, dir)
+	if math.abs(cf.Position.X) > config.Island.Size / 2 + 10 or math.abs(cf.Position.Z) > config.Island.Size / 2 + 10 then
+		playerState.notice(state, "Außerhalb der Insel.", "warn")
+		return
+	end
+	if not fits(cf, size) then
+		playerState.notice(state, "Hier passt nichts hin.", "warn")
+		return
+	end
+	if not folder then
+		folder = Instance.new("Folder")
+		folder.Name = "Bauten"
+		folder.Parent = Workspace
+	end
+	local piece = Instance.new(kind == "Rampe" and "WedgePart" or "Part")
+	piece.Name = kind
+	piece.Anchored = true
+	piece.Size = size
+	piece.CFrame = cf
+	piece.Color = config.Materials.Colors[kind]
+	piece.Material = kind == "Boden" and Enum.Material.WoodPlanks or Enum.Material.Wood
+	piece:SetAttribute("Struktur", true)
+	piece:SetAttribute("Leben", config.Materials.Health[kind])
+	piece.Parent = folder
+	state.Materials = state.Materials - cost
+	playerState.push(state)
+end
+
+function Building.clear()
+	if folder then
+		folder:Destroy()
+		folder = nil
+	end
+end
+
+function Building.init(c)
+	ctx = c
+	config = c.Config
+	rules = c.Rules
+	net = c.Net
+	playerState = c.PlayerState
+	net.on("Build", onBuild)
+end
+
+return Building
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX997A228712A144538ECBB2B562D602B6"><Properties><string name="Name">Combat</string><bool name="Disabled">false</bool><ProtectedString name="Source"><![CDATA[-- Kampf: Schüsse, Treffer, Nachladen, Items benutzen. Der Client schickt nur eine Blickrichtung.
+-- Ursprung, Streuung, Reichweite, Feuerrate, Schaden und Treffer entscheidet der Server.
+local Players = game:GetService("Players")
+
+local Combat = {}
+
+local ctx
+local config
+local rules
+local net
+local playerState
+
+-- Streuung: zufällige Abweichung innerhalb des Winkels, vom Server gewürfelt.
+local function spread(dir, degrees)
+	if degrees <= 0 then
+		return dir
+	end
+	local r = math.rad(degrees)
+	local cf = CFrame.lookAt(Vector3.new(0, 0, 0), dir)
+		* CFrame.Angles((math.random() * 2 - 1) * r, (math.random() * 2 - 1) * r, 0)
+	return cf.LookVector
+end
+
+local function rayParams(char)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { char }
+	return params
+end
+
+-- Auswertung eines Treffers: Spieler oder bauliche Struktur.
+local function registerHit(shooter, shooterState, result, def)
+	local inst = result.Instance
+	local model = inst:FindFirstAncestorOfClass("Model")
+	local hum = model and model:FindFirstChildOfClass("Humanoid")
+	local victim = model and Players:GetPlayerFromCharacter(model)
+	if victim and hum and hum.Health > 0 then
+		local vs = playerState.get(victim)
+		if not vs or not vs.Alive or vs.Out then
+			return
+		end
+		local head = inst.Name == "Head"
+		local dmg = rules.damage(def.Damage, head and config.HeadshotMultiplier or 1)
+		playerState.takeDamage(vs, dmg, shooterState, def.Name)
+		net.send(shooter, "Hit", head, hum.Health <= 0)
+		return
+	end
+	if inst:GetAttribute("Struktur") then
+		local hp = inst:GetAttribute("Leben") - def.Damage
+		if hp <= 0 then
+			inst:Destroy()
+		else
+			inst:SetAttribute("Leben", hp)
+		end
+	end
+end
+
+local function onFire(player, rawDir)
+	local dir = net.unitDir(rawDir)
+	if not dir then
+		return
+	end
+	local state = playerState.get(player)
+	if not state or not state.Alive or state.Out or state.Reloading then
+		return
+	end
+	if ctx.Match.phase() ~= "Fight" then
+		return
+	end
+	local slot = state.Slots[state.Selected]
+	if not slot then
+		return
+	end
+	local def = config.Weapons[slot.Id]
+	local now = os.clock()
+	if now - state.LastShot < def.FireRate * 0.8 then
+		return
+	end
+	state.LastShot = now
+	if slot.Mag <= 0 then
+		playerState.notice(state, "Leer! Drücke R zum Nachladen.", "warn")
+		return
+	end
+	local char = player.Character
+	local head = char and char:FindFirstChild("Head")
+	if not head then
+		return
+	end
+	slot.Mag = slot.Mag - 1
+	local origin = head.Position
+	local params = rayParams(char)
+	for pellet = 1, def.Pellets do
+		local d = spread(dir, def.Spread)
+		local result = workspace:Raycast(origin, d * def.Range, params)
+		local stop = origin + d * def.Range
+		if result then
+			stop = result.Position
+			registerHit(player, state, result, def)
+		end
+		if pellet == 1 then
+			net.sendAll("Fx", origin, stop, def.Color)
+		end
+	end
+	playerState.push(state)
+end
+
+local function onReload(player)
+	local state = playerState.get(player)
+	if not state or not state.Alive or state.Out or state.Reloading then
+		return
+	end
+	if ctx.Match.phase() ~= "Fight" then
+		return
+	end
+	local slot = state.Slots[state.Selected]
+	if not slot then
+		return
+	end
+	local def = config.Weapons[slot.Id]
+	if slot.Mag >= def.Mag then
+		return
+	end
+	if state.Ammo[def.Ammo] <= 0 then
+		playerState.notice(state, "Keine Munition für " .. def.Name .. ".", "warn")
+		return
+	end
+	state.Reloading = true
+	playerState.notice(state, "Lade nach ...", "info")
+	task.delay(def.ReloadTime, function()
+		state.Reloading = false
+		-- Das Magazin gehört nur, wenn die Waffe noch im Slot steckt und der Spieler lebt.
+		local still = false
+		for i = 1, config.Player.InventorySlots do
+			if state.Slots[i] == slot then
+				still = true
+			end
+		end
+		if not still or not state.Alive then
+			return
+		end
+		local mag, left, used = rules.reload(slot.Mag, def.Mag, state.Ammo[def.Ammo])
+		if used > 0 then
+			slot.Mag = mag
+			state.Ammo[def.Ammo] = left
+		end
+		playerState.push(state)
+	end)
+end
+
+local function onSelect(player, index)
+	if not rules.isInt(index, 1, config.Player.InventorySlots) then
+		return
+	end
+	local state = playerState.get(player)
+	if not state or state.Out then
+		return
+	end
+	if state.Slots[index] then
+		state.Selected = index
+		playerState.push(state)
+	end
+end
+
+local function onUse(player, itemId)
+	if typeof(itemId) ~= "string" then
+		return
+	end
+	local state = playerState.get(player)
+	if not state or not state.Alive or state.Out then
+		return
+	end
+	playerState.useItem(state, itemId)
+end
+
+function Combat.init(c)
+	ctx = c
+	config = c.Config
+	rules = c.Rules
+	net = c.Net
+	playerState = c.PlayerState
+	net.on("Fire", onFire)
+	net.on("Reload", onReload)
+	net.on("SelectSlot", onSelect)
+	net.on("Use", onUse)
+end
+
+return Combat
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX94E1C7F836F74BE9834E79E6C902DD9A"><Properties><string name="Name">Island</string><bool name="Disabled">false</bool><ProtectedString name="Source"><![CDATA[-- Insel: wird jede Runde neu gebaut. Boden, Meer, Abgrund, Häuser, Bäume, Felsen,
+-- Kisten und Absprungpunkte. Die Insel selbst ist nicht zerstörbar.
+local Workspace = game:GetService("Workspace")
+
+local Island = {}
+
+local config
+local colors
+local folder
+
+local function rand(a, b)
+	return a + math.random() * (b - a)
+end
+
+local function shuffle(list)
+	for i = #list, 2, -1 do
+		local j = math.random(1, i)
+		list[i], list[j] = list[j], list[i]
+	end
+end
+
+local function makePart(parent, props)
+	local p = Instance.new("Part")
+	p.Anchored = true
+	for k, v in pairs(props) do
+		p[k] = v
+	end
+	p.Parent = parent
+	return p
+end
+
+-- Liegt der Punkt in einem Hausrechteck (mit Rand)?
+local function inHouse(x, z, rects, margin)
+	for _, r in ipairs(rects) do
+		if x > r.x1 - margin and x < r.x2 + margin and z > r.z1 - margin and z < r.z2 + margin then
+			return true
+		end
+	end
+	return false
+end
+
+local HW, HD = 13, 11 -- halbe Breite und Tiefe eines Hauses (26 x 22 Studs)
+local WALL_H = 14
+local WALL_T = 1
+local DOOR = 6
+
+local function buildHouse(hx, hz, chestSpots)
+	local W, D = HW * 2, HD * 2
+	makePart(folder, {
+		Name = "Hausboden", Size = Vector3.new(W, 0.6, D), CFrame = CFrame.new(hx, 0.3, hz),
+		Color = Color3.fromRGB(185, 140, 95), Material = Enum.Material.WoodPlanks,
+	})
+	local function wall(name, x, z, sx, sz)
+		makePart(folder, {
+			Name = name, Size = Vector3.new(sx, WALL_H, sz), CFrame = CFrame.new(x, WALL_H / 2 + 0.6, z),
+			Color = colors.Wall, Material = Enum.Material.Brick,
+		})
+	end
+	wall("Nordwand", hx, hz - HD, W, WALL_T)
+	wall("Ostwand", hx + HW, hz, WALL_T, D)
+	wall("Westwand", hx - HW, hz, WALL_T, D)
+	local seg = (W - DOOR) / 2
+	wall("Suedwand links", hx - DOOR / 2 - seg / 2, hz + HD, seg, WALL_T)
+	wall("Suedwand rechts", hx + DOOR / 2 + seg / 2, hz + HD, seg, WALL_T)
+	makePart(folder, {
+		Name = "Dach", Size = Vector3.new(W + 2, 1, D + 2), CFrame = CFrame.new(hx, WALL_H + 1.1, hz),
+		Color = colors.Roof, Material = Enum.Material.Slate,
+	})
+	for _ = 1, config.Island.ChestsPerHouse do
+		chestSpots[#chestSpots + 1] = Vector3.new(hx + rand(-HW + 3, HW - 3), 1.6, hz + rand(-HD + 3, HD - 3))
+	end
+end
+
+-- Baut die Insel neu. callbacks.OnAbyss(hit) wird aufgerufen, wenn etwas in den Abgrund fällt.
+-- Rückgabe: Folder, Spawns (Absprungpunkte), Chests (Kisten als Parts).
+function Island.build(callbacks)
+	Island.clear()
+	local size = config.Island.Size
+	local half = size / 2
+	folder = Instance.new("Folder")
+	folder.Name = "Insel"
+
+	makePart(folder, {
+		Name = "Meer", Size = Vector3.new(1600, 1, 1600), CFrame = CFrame.new(0, -3, 0),
+		Color = colors.Sea, Material = Enum.Material.Glass, Transparency = 0.25, CanCollide = false,
+		CanQuery = false,
+	})
+	local abyss = makePart(folder, {
+		Name = "Abgrund", Size = Vector3.new(1600, 20, 1600), CFrame = CFrame.new(0, -config.Island.AbyssDepth, 0), -- 20 dick, damit schnell Fallende die Fläche nicht überspringen
+		Transparency = 1, CanCollide = false, CanQuery = false,
+	})
+	abyss.Touched:Connect(function(hit)
+		callbacks.OnAbyss(hit)
+	end)
+
+	makePart(folder, {
+		Name = "Boden", Size = Vector3.new(size, 2, size), CFrame = CFrame.new(0, -1, 0),
+		Color = colors.Ground, Material = Enum.Material.Grass,
+	})
+
+	-- Häuser: jedes in einem anderen Feld des 3x3-Rasters, mit Abstand zum Feldrand.
+	local cells = {}
+	local cell = size / 3
+	for i = 1, 3 do
+		for j = 1, 3 do
+			cells[#cells + 1] = { i = i, j = j }
+		end
+	end
+	shuffle(cells)
+	local houseCount = math.min(config.Island.Houses, #cells)
+	local rects = {}
+	local chestSpots = {}
+	for n = 1, houseCount do
+		local c = cells[n]
+		local cx = -half + cell * (c.i - 0.5)
+		local cz = -half + cell * (c.j - 0.5)
+		local hx = cx + rand(-(cell / 2 - 30), cell / 2 - 30)
+		local hz = cz + rand(-(cell / 2 - 30), cell / 2 - 30)
+		rects[#rects + 1] = { x1 = hx - HW, x2 = hx + HW, z1 = hz - HD, z2 = hz + HD }
+		buildHouse(hx, hz, chestSpots)
+	end
+
+	-- Bäume
+	local placed, tries = 0, 0
+	while placed < config.Island.Trees and tries < 800 do
+		tries = tries + 1
+		local x, z = rand(-half + 12, half - 12), rand(-half + 12, half - 12)
+		if not inHouse(x, z, rects, 8) then
+			placed = placed + 1
+			local h = rand(12, 18)
+			makePart(folder, {
+				Name = "Baumstamm", Size = Vector3.new(2, h, 2), CFrame = CFrame.new(x, h / 2, z),
+				Color = Color3.fromRGB(110, 75, 45), Material = Enum.Material.Wood,
+			})
+			makePart(folder, {
+				Name = "Laub", Shape = Enum.PartType.Ball, Size = Vector3.new(10, 10, 10),
+				CFrame = CFrame.new(x, h + 2, z), Color = Color3.fromRGB(60, 140, 60),
+				Material = Enum.Material.Grass, CanCollide = false,
+			})
+		end
+	end
+
+	-- Felsen
+	placed, tries = 0, 0
+	while placed < config.Island.Rocks and tries < 800 do
+		tries = tries + 1
+		local x, z = rand(-half + 10, half - 10), rand(-half + 10, half - 10)
+		if not inHouse(x, z, rects, 6) then
+			placed = placed + 1
+			local s = Vector3.new(rand(4, 9), rand(3, 6), rand(4, 9))
+			makePart(folder, {
+				Name = "Fels", Size = s, CFrame = CFrame.new(x, s.Y / 2, z) * CFrame.Angles(0, rand(0, 6.28), 0),
+				Color = Color3.fromRGB(125, 125, 130), Material = Enum.Material.Slate,
+			})
+		end
+	end
+
+	-- Kisten draußen
+	local chestParts = {}
+	local function chestAt(pos)
+		local p = makePart(folder, {
+			Name = "Kiste", Size = Vector3.new(3, 2, 2), CFrame = CFrame.new(pos),
+			Color = Color3.fromRGB(205, 160, 60), Material = Enum.Material.Wood,
+		})
+		p:SetAttribute("Offen", false)
+		chestParts[#chestParts + 1] = p
+	end
+	for _, pos in ipairs(chestSpots) do
+		chestAt(pos)
+	end
+	placed, tries = 0, 0
+	while placed < config.Island.ChestsOutside and tries < 800 do
+		tries = tries + 1
+		local x, z = rand(-half + 12, half - 12), rand(-half + 12, half - 12)
+		if not inHouse(x, z, rects, 6) then
+			placed = placed + 1
+			chestAt(Vector3.new(x, 1, z))
+		end
+	end
+
+	-- Absprungpunkte über der Insel
+	local spawns = {}
+	for _ = 1, config.Island.SpawnPoints do
+		spawns[#spawns + 1] = Vector3.new(rand(-half * 0.75, half * 0.75), config.Island.DropHeight, rand(-half * 0.75, half * 0.75))
+	end
+
+	folder.Parent = Workspace
+	return { Folder = folder, Spawns = spawns, Chests = chestParts }
+end
+
+function Island.clear()
+	if folder then
+		folder:Destroy()
+		folder = nil
+	end
+end
+
+function Island.init(ctx)
+	config = ctx.Config
+	colors = config.Colors
+end
+
+return Island
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBXA5695F5F589843DF9D270C85EEF14710"><Properties><string name="Name">Match</string><bool name="Disabled">false</bool><ProtectedString name="Source"><![CDATA[-- Rundenablauf: Lobby -> Absprung -> Kampf -> Ende. Hier wird entschieden, wer gewinnt.
+local Players = game:GetService("Players")
+
+local Match = {}
+
+local config
+local net
+local playerState
+local island
+local pickups
+local zone
+local building
+
+local phase = "Lobby"  -- Lobby, Drop, Fight, Ende
+local roundId = 0      -- zählt Runden hoch, damit alte Timer nichts mehr auslösen
+local countdown = nil
+local winnerName = ""
+local ending = false
+
+function Match.phase()
+	return phase
+end
+
+local function countAlive()
+	local n = 0
+	playerState.each(function(state)
+		if state.Alive then
+			n = n + 1
+		end
+	end)
+	return n
+end
+
+local function broadcast()
+	net.sendAll("Match", phase, countAlive(), #Players:GetPlayers(), countdown or 0, winnerName)
+end
+
+-- Lädt die Figur neu. Ohne das würde Roblox sie nicht automatisch erzeugen (CharacterAutoLoads ist aus).
+-- Während des Ladens ignorieren wir den Tod der alten Figur (state.Spawning).
+local function loadCharacter(player)
+	local state = playerState.get(player)
+	task.spawn(function()
+		if player.Parent then
+			if state then
+				state.Spawning = true
+			end
+			pcall(function()
+				player:LoadCharacter()
+			end)
+			if state then
+				state.Spawning = false
+			end
+		end
+	end)
+end
+
+-- Die Lobby ist ein Podest weit weg von der Insel.
+local function buildLobby()
+	local folder = Instance.new("Folder")
+	folder.Name = "Lobby"
+	local floor = Instance.new("Part")
+	floor.Name = "Lobbyboden"
+	floor.Anchored = true
+	floor.Size = Vector3.new(120, 2, 120)
+	floor.CFrame = CFrame.new(1200, 39, 1200)
+	floor.Color = Color3.fromRGB(70, 70, 90)
+	floor.Material = Enum.Material.Metal
+	floor.Parent = folder
+	local spawn = Instance.new("SpawnLocation")
+	spawn.Name = "Lobbyspawn"
+	spawn.Anchored = true
+	spawn.Neutral = true
+	spawn.Duration = 0
+	spawn.Size = Vector3.new(12, 1, 12)
+	spawn.CFrame = CFrame.new(1200, 40.5, 1200)
+	spawn.Color = Color3.fromRGB(120, 120, 150)
+	spawn.Parent = folder
+	folder.Parent = workspace
+end
+
+-- Beendet die Runde. winner ist der Sieger (Zustand) oder nil bei Unentschieden.
+local function endRound(winner)
+	if ending or phase == "Lobby" or phase == "Ende" then
+		return
+	end
+	ending = true
+	phase = "Ende"
+	zone.stop()
+	winnerName = winner and winner.Player.DisplayName or ""
+	if winner then
+		winner.Placement = 1
+		playerState.notice(winner, "SIEG! Du bist der letzte Überlebende.", "good")
+		playerState.push(winner)
+	end
+	broadcast()
+	task.spawn(function()
+		task.wait(config.WinnerSeconds)
+		pickups.clear()
+		building.clear()
+		island.clear()
+		playerState.each(function(state)
+			playerState.reset(state)
+			playerState.push(state) -- der Client soll den leeren Stand sehen, nicht den alten
+		end)
+		phase = "Lobby"
+		countdown = nil
+		winnerName = ""
+		ending = false
+		for _, p in ipairs(Players:GetPlayers()) do
+			loadCharacter(p)
+		end
+		broadcast()
+	end)
+end
+
+-- Gibt es nur noch einen (oder keinen) Lebenden, ist die Runde vorbei.
+local function checkWin()
+	if phase ~= "Fight" and phase ~= "Drop" then
+		return
+	end
+	local alive = {}
+	playerState.each(function(state)
+		if state.Alive then
+			alive[#alive + 1] = state
+		end
+	end)
+	if #alive <= 1 then
+		endRound(alive[1])
+	end
+end
+
+-- Scheidet einen Spieler aus. placement = Platz (wie viele noch lebten, als er starb).
+local function eliminate(state, placement)
+	state.Out = true
+	state.Placement = placement
+	local player = state.Player
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local where = root and root.Position or Vector3.new(0, 20, 0)
+	local killerName = ""
+	local killer = state.LastAttacker
+	if killer and os.clock() - state.LastHitAt < 12 and killer.Player.Parent then
+		killer.Kills = killer.Kills + 1
+		killerName = killer.Player.DisplayName
+		playerState.push(killer)
+	end
+	net.sendAll("KillFeed", killerName, player.DisplayName, state.LastWeapon or "Unbekannt")
+	pickups.dropItems(where, playerState.takeAll(state))
+	playerState.notice(state, "Ausgeschieden – Platz " .. placement .. ".", "bad")
+	playerState.push(state)
+	checkWin()
+end
+
+local function onDied(player, char)
+	if player.Character ~= char then
+		return -- eine alte Figur, die beim Neuladen stirbt
+	end
+	local state = playerState.get(player)
+	if not state or state.Spawning then
+		return
+	end
+	if not state.Alive then
+		if phase == "Lobby" then
+			task.delay(config.RespawnLobbySeconds, function()
+				if player.Parent and phase == "Lobby" then
+					loadCharacter(player)
+				end
+			end)
+		end
+		return
+	end
+	local placement = countAlive()
+	state.Alive = false
+	eliminate(state, placement)
+end
+
+-- Wer in den Abgrund fällt, scheidet aus.
+local function onAbyss(hit)
+	local model = hit:FindFirstAncestorOfClass("Model")
+	local player = model and Players:GetPlayerFromCharacter(model)
+	local state = player and playerState.get(player)
+	if state and state.Alive and not state.Out then
+		playerState.kill(state, "Ins Meer gestürzt")
+	end
+end
+
+local function startFight(id)
+	if id ~= roundId or phase ~= "Drop" then
+		return
+	end
+	phase = "Fight"
+	zone.begin()
+	playerState.each(function(state)
+		if state.InMatch and state.Alive then
+			playerState.notice(state, "Der Kampf beginnt! Finde Waffen und Material.", "warn")
+		end
+	end)
+	broadcast()
+	task.delay(config.MatchSeconds, function()
+		if id == roundId and phase == "Fight" then
+			endRound(nil)
+		end
+	end)
+end
+
+-- Setzt einen Spieler über dem Absprungpunkt ab.
+local function dropPlayer(player, state, spot)
+	task.spawn(function()
+		state.Spawning = true
+		local ok = pcall(function()
+			player:LoadCharacter()
+		end)
+		state.Spawning = false
+		local char = player.Character
+		if not ok or not char then
+			state.Alive = false
+			state.Out = true
+			return
+		end
+		char:WaitForChild("HumanoidRootPart", 5)
+		if char.Parent then
+			char:PivotTo(CFrame.new(spot))
+		end
+	end)
+end
+
+local function startRound()
+	roundId = roundId + 1
+	local id = roundId
+	phase = "Drop"
+	countdown = nil
+	winnerName = ""
+	ending = false
+	local info = island.build({ OnAbyss = onAbyss })
+	pickups.spawnChests(info.Chests)
+	local spawns = info.Spawns
+	for i, player in ipairs(Players:GetPlayers()) do
+		local state = playerState.get(player)
+		if state then
+			playerState.reset(state)
+			state.InMatch = true
+			state.Alive = true
+			playerState.push(state)
+			dropPlayer(player, state, spawns[((i - 1) % #spawns) + 1])
+		end
+	end
+	task.delay(config.DropSeconds, function()
+		startFight(id)
+	end)
+	broadcast()
+end
+
+local function onCharacter(player, char)
+	local hum = char:WaitForChild("Humanoid", 10)
+	if not hum then
+		return
+	end
+	hum.MaxHealth = config.Player.MaxHealth
+	hum.Health = config.Player.MaxHealth
+	hum.WalkSpeed = config.Player.WalkSpeed
+	hum.Died:Connect(function()
+		onDied(player, char)
+	end)
+end
+
+local function hookPlayer(player)
+	player.CharacterAdded:Connect(function(char)
+		onCharacter(player, char)
+	end)
+end
+
+local function onJoin(player)
+	hookPlayer(player)
+	loadCharacter(player)
+	local state = playerState.get(player)
+	if state then
+		playerState.push(state) -- der Client bekommt den Anfangsstand
+		if phase ~= "Lobby" then
+			playerState.notice(state, "Es läuft gerade eine Runde. Du spielst ab der nächsten mit.", "info")
+		end
+	end
+	broadcast()
+end
+
+local function onLeave(player)
+	local state = playerState.get(player)
+	if state and state.Alive then
+		state.Alive = false
+		state.Out = true
+		local char = player.Character
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		pickups.dropItems(root and root.Position or Vector3.new(0, 20, 0), playerState.takeAll(state))
+	end
+	playerState.remove(player)
+	checkWin()
+	broadcast()
+end
+
+function Match.init(c)
+	config = c.Config
+	net = c.Net
+	playerState = c.PlayerState
+	island = c.Island
+	pickups = c.Pickups
+	zone = c.Zone
+	building = c.Building
+	buildLobby()
+	Players.PlayerAdded:Connect(onJoin)
+	Players.PlayerRemoving:Connect(onLeave)
+	for _, p in ipairs(Players:GetPlayers()) do
+		hookPlayer(p)
+	end
+end
+
+-- Lobby-Schleife: zählt herunter, sobald genug Spieler da sind.
+function Match.start()
+	while true do
+		task.wait(1)
+		if phase == "Lobby" then
+			if #Players:GetPlayers() >= config.MinPlayers then
+				if countdown == nil then
+					countdown = config.LobbyCountdown
+				end
+				countdown = countdown - 1
+				if countdown <= 0 then
+					countdown = nil
+					startRound()
+				end
+			else
+				countdown = nil
+			end
+			broadcast()
+		end
+	end
+end
+
+return Match
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBXDF473B3AA7644443AA610B7B842EC5C1"><Properties><string name="Name">Net</string><bool name="Disabled">false</bool><ProtectedString name="Source"><![CDATA[-- Netzwerk: legt alle RemoteEvents an, begrenzt Anfragen pro Spieler und ruft Handler sicher auf.
+-- Alle Anfragen vom Client sind feindlich, deshalb prüft hier jeder Handler zuerst Typ und Bereich.
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Players = game:GetService("Players")
+
+local Net = {}
+
+local config
+local folder
+local remotes = {}
+local buckets = {} -- [Player][Anfrage] = { tokens, last }
+
+function Net.init(ctx)
+	config = ctx.Config
+	folder = Instance.new("Folder")
+	folder.Name = "Remotes"
+	for _, name in ipairs(config.RemoteNames) do
+		local event = Instance.new("RemoteEvent")
+		event.Name = name
+		event.Parent = folder
+		remotes[name] = event
+	end
+	folder.Parent = ReplicatedStorage
+	Players.PlayerRemoving:Connect(function(player)
+		buckets[player] = nil
+	end)
+end
+
+-- Token-Bucket: pro Spieler und Anfrage gibt es einen Vorrat, der sich langsam auffüllt.
+local function allow(player, name)
+	local limit = config.RateLimits[name] or { 10, 10 }
+	local perSecond, burst = limit[1], limit[2]
+	local now = os.clock()
+	local mine = buckets[player]
+	if not mine then
+		mine = {}
+		buckets[player] = mine
+	end
+	local b = mine[name]
+	if not b then
+		b = { tokens = burst, last = now }
+		mine[name] = b
+	end
+	b.tokens = math.min(burst, b.tokens + (now - b.last) * perSecond)
+	b.last = now
+	if b.tokens < 1 then
+		return false
+	end
+	b.tokens = b.tokens - 1
+	return true
+end
+
+-- Registriert einen Handler für eine Anfrage vom Client. Ein Fehler im Handler bricht nichts ab.
+function Net.on(name, handler)
+	remotes[name].OnServerEvent:Connect(function(player, ...)
+		if not allow(player, name) then
+			return
+		end
+		local ok, err = pcall(handler, player, ...)
+		if not ok then
+			warn("[Net] Fehler in " .. name .. ": " .. tostring(err))
+		end
+	end)
+end
+
+function Net.send(player, name, ...)
+	remotes[name]:FireClient(player, ...)
+end
+
+function Net.sendAll(name, ...)
+	remotes[name]:FireAllClients(...)
+end
+
+-- Gibt einen Richtungsvektor nur zurück, wenn er endlich und nicht null ist. Sonst nil.
+function Net.unitDir(v)
+	if typeof(v) ~= "Vector3" then
+		return nil
+	end
+	local m = v.Magnitude
+	if m ~= m or m < 0.001 or m > 1000000 then
+		return nil
+	end
+	return v.Unit
+end
+
+return Net
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBXB74DEE62964544128F9B85631C3A2B2B"><Properties><string name="Name">Pickups</string><bool name="Disabled">false</bool><ProtectedString name="Source"><![CDATA[-- Kisten und Beute am Boden. Aufgenommen wird nur über PlayerState.grant,
+-- und vorher prüft der Server, dass der Spieler in Reichweite und lebendig ist.
+local Workspace = game:GetService("Workspace")
+local Debris = game:GetService("Debris")
+
+local Pickups = {}
+
+local config
+local rules
+local playerState
+local dropFolder
+local onDropTaken -- wird unten definiert (spawnDrop und onDropTaken hängen voneinander ab)
+
+local function makePrompt(parent, objectText, actionText)
+	local prompt = Instance.new("ProximityPrompt")
+	prompt.ObjectText = objectText
+	prompt.ActionText = actionText
+	prompt.MaxActivationDistance = config.Player.PickupRange
+	prompt.HoldDuration = 0
+	prompt.RequiresLineOfSight = false
+	prompt.KeyboardKeyCode = Enum.KeyCode.E
+	prompt.Parent = parent
+	return prompt
+end
+
+-- Steht der Spieler nah genug am Ziel? Der Client darf die Reichweite nicht vorgeben.
+local function inReach(player, target)
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not root then
+		return false
+	end
+	return (root.Position - target.Position).Magnitude <= config.Player.PickupRange + 4
+end
+
+function Pickups.itemName(item)
+	if item.Kind == "weapon" then
+		return config.Weapons[item.Id].Name
+	elseif item.Kind == "ammo" then
+		return config.AmmoNames[item.Id]
+	elseif item.Kind == "item" then
+		return config.Items[item.Id].Name
+	end
+	return "Material (" .. tostring(item.Amount) .. ")"
+end
+
+local function itemColor(item)
+	if item.Kind == "weapon" then
+		return config.Weapons[item.Id].Color
+	elseif item.Kind == "item" then
+		return config.Items[item.Id].Color
+	elseif item.Kind == "ammo" then
+		return Color3.fromRGB(230, 230, 120)
+	end
+	return Color3.fromRGB(200, 170, 120)
+end
+
+local function spawnDrop(position, item)
+	if not dropFolder then
+		dropFolder = Instance.new("Folder")
+		dropFolder.Name = "Beute"
+		dropFolder.Parent = Workspace
+	end
+	local p = Instance.new("Part")
+	p.Name = "Beute"
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.Size = Vector3.new(2, 1.2, 2)
+	p.CFrame = CFrame.new(position + Vector3.new(0, 1.5, 0))
+	p.Color = itemColor(item)
+	p.Material = Enum.Material.Neon
+	p:SetAttribute("Kind", item.Kind)
+	p:SetAttribute("Id", item.Id or "")
+	p:SetAttribute("Amount", item.Amount or 1)
+	p:SetAttribute("Mag", item.Mag or 0)
+	local prompt = makePrompt(p, Pickups.itemName(item), "Aufheben")
+	prompt.Triggered:Connect(function(player)
+		onDropTaken(player, p)
+	end)
+	p.Parent = dropFolder
+	Debris:AddItem(p, config.Drops.Lifetime)
+	return p
+end
+
+-- Legt eine Liste von Gegenständen verteilt am Boden ab (z.B. nach dem Tod).
+function Pickups.dropItems(position, list)
+	for _, item in ipairs(list) do
+		local jitter = Vector3.new((math.random() - 0.5) * 6, 0, (math.random() - 0.5) * 6)
+		spawnDrop(position + jitter, item)
+	end
+end
+
+onDropTaken = function(player, p)
+	if not p.Parent then
+		return
+	end
+	local state = playerState.get(player)
+	if not state or not state.Alive or not inReach(player, p) then
+		return
+	end
+	local item = {
+		Kind = p:GetAttribute("Kind"),
+		Id = p:GetAttribute("Id"),
+		Amount = p:GetAttribute("Amount"),
+		Mag = p:GetAttribute("Mag"),
+	}
+	if item.Id == "" then
+		item.Id = nil
+	end
+	if item.Mag == 0 then
+		item.Mag = nil
+	end
+	local position = p.Position
+	p:Destroy()
+	local rest = playerState.grant(state, item)
+	if rest then
+		spawnDrop(position, rest)
+	end
+	playerState.notice(state, "Aufgenommen: " .. Pickups.itemName(item), "good")
+	playerState.push(state)
+end
+
+local function onChestOpened(player, chest, prompt)
+	if not chest.Parent or chest:GetAttribute("Offen") then
+		return
+	end
+	local state = playerState.get(player)
+	if not state or not state.Alive or not inReach(player, chest) then
+		return
+	end
+	chest:SetAttribute("Offen", true)
+	prompt.Enabled = false
+	chest.Color = Color3.fromRGB(90, 90, 90)
+	local names = {}
+	local items = rules.rollLoot(config.LootTable, config.ChestRolls, math.random)
+	for _, item in ipairs(items) do
+		local rest = playerState.grant(state, item)
+		if rest then
+			spawnDrop(chest.Position + Vector3.new(0, 2, 0), rest)
+		end
+		names[#names + 1] = Pickups.itemName(item)
+	end
+	playerState.push(state)
+	playerState.notice(state, "Kiste: " .. table.concat(names, ", "), "good")
+end
+
+-- Macht jede Kiste öffnbar.
+function Pickups.spawnChests(chests)
+	for _, chest in ipairs(chests) do
+		local prompt = makePrompt(chest, "Kiste", "Öffnen")
+		prompt.Triggered:Connect(function(player)
+			onChestOpened(player, chest, prompt)
+		end)
+	end
+end
+
+function Pickups.init(ctx)
+	config = ctx.Config
+	rules = ctx.Rules
+	playerState = ctx.PlayerState
+end
+
+-- Entfernt alle Beute am Boden (am Ende einer Runde).
+function Pickups.clear()
+	if dropFolder then
+		dropFolder:Destroy()
+		dropFolder = nil
+	end
+end
+
+return Pickups
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBXD69ABF537E174493AAAB391D74641A54"><Properties><string name="Name">PlayerState</string><bool name="Disabled">false</bool><ProtectedString name="Source"><![CDATA[-- Zustand jedes Spielers: Waffen, Munition, Items, Material und Schild.
+-- Jede Änderung läuft über dieses Modul. Der Client bekommt nur eine Kopie (Stats).
+local Players = game:GetService("Players")
+
+local PlayerState = {}
+
+local config
+local rules
+local net
+local states = {} -- [Player] = Zustand
+
+local function newState(player)
+	local ammo, items = {}, {}
+	for id in pairs(config.AmmoMax) do
+		ammo[id] = 0
+	end
+	for id in pairs(config.Items) do
+		items[id] = 0
+	end
+	return {
+		Player = player,
+		InMatch = false,   -- nimmt an dieser Runde teil
+		Alive = false,     -- lebt in der laufenden Runde
+		Out = false,       -- ist ausgeschieden
+		Kills = 0,
+		Placement = 0,
+		Slots = {},        -- [1..n] = { Id, Mag } oder nil
+		Selected = 1,
+		Ammo = ammo,
+		Items = items,
+		Materials = 0,
+		Shield = 0,
+		Reloading = false,
+		Spawning = false,  -- true, solange die Figur gerade neu geladen wird
+		LastShot = 0,
+		LastBuild = 0,
+		LastAttacker = nil, -- Zustand des letzten Angreifers
+		LastWeapon = nil,   -- Waffenname oder Ursache (z.B. "Der Nebel")
+		LastHitAt = 0,
+	}
+end
+
+function PlayerState.init(ctx)
+	config = ctx.Config
+	rules = ctx.Rules
+	net = ctx.Net
+	for _, p in ipairs(Players:GetPlayers()) do
+		states[p] = newState(p)
+	end
+	Players.PlayerAdded:Connect(function(p)
+		states[p] = newState(p)
+	end)
+end
+
+function PlayerState.get(player)
+	return states[player]
+end
+
+function PlayerState.remove(player)
+	states[player] = nil
+end
+
+function PlayerState.each(fn)
+	for _, state in pairs(states) do
+		fn(state)
+	end
+end
+
+function PlayerState.humanoidOf(player)
+	local char = player.Character
+	return char and char:FindFirstChildOfClass("Humanoid")
+end
+
+function PlayerState.notice(state, text, kind)
+	net.send(state.Player, "Notice", text, kind or "info")
+end
+
+-- Setzt alles zurück, außer dem Spielerobjekt selbst.
+function PlayerState.reset(state)
+	state.InMatch = false
+	state.Alive = false
+	state.Out = false
+	state.Kills = 0
+	state.Placement = 0
+	state.Slots = {}
+	state.Selected = 1
+	for id in pairs(state.Ammo) do
+		state.Ammo[id] = 0
+	end
+	for id in pairs(state.Items) do
+		state.Items[id] = 0
+	end
+	state.Materials = 0
+	state.Shield = 0
+	state.Reloading = false
+	state.LastAttacker = nil
+	state.LastWeapon = nil
+end
+
+local function slotInfo(state, slot)
+	local def = config.Weapons[slot.Id]
+	return {
+		Id = slot.Id,
+		Name = def.Name,
+		Ammo = def.Ammo,
+		Mag = slot.Mag,
+		MagSize = def.Mag,
+		Auto = def.Auto,
+		FireRate = def.FireRate,
+	}
+end
+
+-- Schickt dem Spieler den aktuellen Stand. Wird nach jeder Änderung aufgerufen.
+function PlayerState.push(state)
+	local slots = {}
+	for i = 1, config.Player.InventorySlots do
+		local slot = state.Slots[i]
+		if slot then
+			slots[i] = slotInfo(state, slot)
+		else
+			slots[i] = false
+		end
+	end
+	local ammo, items = {}, {}
+	for id, n in pairs(state.Ammo) do
+		ammo[id] = n
+	end
+	for id, n in pairs(state.Items) do
+		items[id] = n
+	end
+	net.send(state.Player, "Stats", {
+		Slots = slots,
+		Selected = state.Selected,
+		Ammo = ammo,
+		Items = items,
+		Materials = state.Materials,
+		Shield = state.Shield,
+		Kills = state.Kills,
+		Alive = state.Alive,
+		Out = state.Out,
+		Placement = state.Placement,
+	})
+end
+
+-- Nimmt einen Gegenstand auf. Gibt zurück, was nicht mehr passt (der Aufrufer legt es am Boden ab).
+function PlayerState.grant(state, item)
+	if item.Kind == "weapon" then
+		local def = config.Weapons[item.Id]
+		if not def then
+			return nil
+		end
+		local mag = item.Mag or def.Mag
+		-- Dieselbe Waffe schon dabei: das Magazin wird zu Munition.
+		for i = 1, config.Player.InventorySlots do
+			local slot = state.Slots[i]
+			if slot and slot.Id == item.Id then
+				local count, rest = rules.stack(state.Ammo[def.Ammo], mag, config.AmmoMax[def.Ammo])
+				state.Ammo[def.Ammo] = count
+				if rest > 0 then
+					return { Kind = "ammo", Id = def.Ammo, Amount = rest }
+				end
+				return nil
+			end
+		end
+		local idx = rules.pickSlot(state.Slots, config.Player.InventorySlots, state.Selected)
+		local old = state.Slots[idx]
+		state.Slots[idx] = { Id = item.Id, Mag = mag }
+		state.Selected = idx
+		if old then
+			return { Kind = "weapon", Id = old.Id, Amount = 1, Mag = old.Mag }
+		end
+		return nil
+	elseif item.Kind == "ammo" then
+		local max = config.AmmoMax[item.Id]
+		if not max then
+			return nil
+		end
+		local count, rest = rules.stack(state.Ammo[item.Id], item.Amount, max)
+		state.Ammo[item.Id] = count
+		if rest > 0 then
+			return { Kind = "ammo", Id = item.Id, Amount = rest }
+		end
+		return nil
+	elseif item.Kind == "item" then
+		local def = config.Items[item.Id]
+		if not def then
+			return nil
+		end
+		local count, rest = rules.stack(state.Items[item.Id], item.Amount, def.Stack)
+		state.Items[item.Id] = count
+		if rest > 0 then
+			return { Kind = "item", Id = item.Id, Amount = rest }
+		end
+		return nil
+	elseif item.Kind == "materials" then
+		local count, rest = rules.stack(state.Materials, item.Amount, config.Materials.Max)
+		state.Materials = count
+		if rest > 0 then
+			return { Kind = "materials", Amount = rest }
+		end
+		return nil
+	end
+	return nil
+end
+
+-- Benutzt ein Item (Heilung oder Schild). Gibt true zurück, wenn es verbraucht wurde.
+function PlayerState.useItem(state, id)
+	local def = config.Items[id]
+	if not def or state.Items[id] <= 0 then
+		return false
+	end
+	if def.Kind == "heal" then
+		local hum = PlayerState.humanoidOf(state.Player)
+		if not hum or hum.Health <= 0 or hum.Health >= def.Cap then
+			return false
+		end
+		hum.Health = rules.heal(hum.Health, def.Amount, def.Cap)
+	elseif def.Kind == "shield" then
+		if state.Shield >= config.Player.MaxShield then
+			return false
+		end
+		state.Shield = math.min(config.Player.MaxShield, state.Shield + def.Amount)
+	else
+		return false
+	end
+	state.Items[id] = state.Items[id] - 1
+	PlayerState.push(state)
+	return true
+end
+
+-- Schaden: erst das Schild, dann die Gesundheit. attacker ist ein Zustand oder nil (z.B. Nebel).
+function PlayerState.takeDamage(state, amount, attacker, cause)
+	local hum = PlayerState.humanoidOf(state.Player)
+	if not hum or hum.Health <= 0 or not state.Alive then
+		return false
+	end
+	local rest
+	state.Shield, rest = rules.absorb(state.Shield, amount)
+	state.LastAttacker = attacker
+	state.LastWeapon = cause
+	state.LastHitAt = os.clock()
+	if rest > 0 then
+		hum:TakeDamage(rest)
+	end
+	PlayerState.push(state)
+	return true
+end
+
+-- Tod durch Ursache ohne Angreifer (Abgrund). Der Humanoid stirbt dann von selbst.
+function PlayerState.kill(state, cause)
+	local hum = PlayerState.humanoidOf(state.Player)
+	if not hum or hum.Health <= 0 then
+		return
+	end
+	state.LastAttacker = nil
+	state.LastWeapon = cause
+	state.LastHitAt = os.clock()
+	hum.Health = 0
+end
+
+-- Alles, was der Spieler besitzt, als Liste von Beute. Leert das Inventar.
+function PlayerState.takeAll(state)
+	local list = {}
+	for i = 1, config.Player.InventorySlots do
+		local slot = state.Slots[i]
+		if slot then
+			list[#list + 1] = { Kind = "weapon", Id = slot.Id, Amount = 1, Mag = slot.Mag }
+		end
+		state.Slots[i] = nil
+	end
+	for id, n in pairs(state.Ammo) do
+		if n > 0 then
+			list[#list + 1] = { Kind = "ammo", Id = id, Amount = n }
+			state.Ammo[id] = 0
+		end
+	end
+	for id, n in pairs(state.Items) do
+		if n > 0 then
+			list[#list + 1] = { Kind = "item", Id = id, Amount = n }
+			state.Items[id] = 0
+		end
+	end
+	if state.Materials > 0 then
+		list[#list + 1] = { Kind = "materials", Amount = state.Materials }
+		state.Materials = 0
+	end
+	state.Selected = 1
+	return list
+end
+
+return PlayerState
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX1B0B44D41B764E4BAC5A161894E007A7"><Properties><string name="Name">Zone</string><bool name="Disabled">false</bool><ProtectedString name="Source"><![CDATA[-- Der Nebelring: zieht sich in Phasen zusammen und fügt allen außerhalb Schaden zu.
+local Zone = {}
+
+local ctx
+local config
+local rules
+local playerState
+local net
+
+local active = false
+local startedAt = 0
+local lastSend = -10
+local center = Vector3.new(0, 0, 0)
+
+function Zone.init(c)
+	ctx = c
+	config = c.Config
+	rules = c.Rules
+	playerState = c.PlayerState
+	net = c.Net
+end
+
+-- Startet den Ring. Wird zu Beginn des Kampfes aufgerufen.
+function Zone.begin()
+	startedAt = os.clock()
+	active = true
+	lastSend = -10
+end
+
+function Zone.stop()
+	active = false
+end
+
+local function broadcast(z)
+	net.sendAll("Zone", center, z.Radius, z.Dps, z.Phase, z.NextIn, z.Shrinking)
+end
+
+function Zone.start()
+	while true do
+		task.wait(config.Storm.TickSeconds)
+		if active and ctx.Match.phase() == "Fight" then
+			local z = rules.zoneAt(os.clock() - startedAt, config.Storm.Start, config.Storm.Phases, config.Storm.ShrinkSeconds)
+			playerState.each(function(state)
+				if state.Alive and not state.Out and z.Dps > 0 then
+					local char = state.Player.Character
+					local root = char and char:FindFirstChild("HumanoidRootPart")
+					if root and not rules.insideCircle(root.Position.X, root.Position.Z, center.X, center.Z, z.Radius) then
+						playerState.takeDamage(state, z.Dps * config.Storm.TickSeconds, nil, "Der Nebel")
+					end
+				end
+			end)
+			local now = os.clock()
+			if now - lastSend >= 1 then
+				lastSend = now
+				broadcast(z)
+			end
+		end
+	end
+end
+
+return Zone
+]]></ProtectedString></Properties></Item></Item></Item></Item><Item class="StarterPlayer" referent="RBX3589A8439E4E42439CEB6C1E7DA8708D"><Properties><string name="Name">StarterPlayer</string></Properties><Item class="StarterPlayerScripts" referent="RBXB311F88C419D401282F3A3DF52734D31"><Properties><string name="Name">StarterPlayerScripts</string></Properties><Item class="LocalScript" referent="RBX442BEC553F164046B07A8918C9CBFE03"><Properties><string name="Name">Client</string><bool name="Disabled">false</bool><ProtectedString name="Source"><![CDATA[-- Einstieg des Clients. Wartet auf die Verbindungen, füllt den Zustand aus den Server-Nachrichten
+-- und startet die Controller in zwei Phasen (init, dann start). Der Client entscheidet nichts Wichtiges.
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local config = require(Shared:WaitForChild("Config"))
+local remoteFolder = ReplicatedStorage:WaitForChild("Remotes")
+
+local remotes = {}
+for _, name in ipairs(config.RemoteNames) do
+	remotes[name] = remoteFolder:WaitForChild(name)
+end
+
+-- Gemeinsamer Zustand. Nur der Server ändert die Werte, der Client zeigt sie an.
+local ctx = {
+	Config = config,
+	Remotes = remotes,
+	Rules = require(Shared:WaitForChild("Rules")),
+	State = {
+		Stats = { Slots = {}, Selected = 1, Ammo = {}, Items = {}, Materials = 0, Shield = 0, Kills = 0, Alive = false, Out = false, Placement = 0 },
+		Match = { Phase = "Lobby", Alive = 0, Total = 0, Countdown = 0, Winner = "" },
+		Zone = { Known = false, Center = Vector3.new(0, 0, 0), Radius = 9999, Dps = 0, Phase = 0, NextIn = 0, Shrinking = false },
+		Gliding = false,
+	},
+}
+
+remotes.Stats.OnClientEvent:Connect(function(payload)
+	ctx.State.Stats = payload
+end)
+
+remotes.Match.OnClientEvent:Connect(function(phase, alive, total, countdown, winner)
+	ctx.State.Match = { Phase = phase, Alive = alive, Total = total, Countdown = countdown, Winner = winner }
+end)
+
+remotes.Zone.OnClientEvent:Connect(function(center, radius, dps, phase, nextIn, shrinking)
+	ctx.State.Zone = { Known = true, Center = center, Radius = radius, Dps = dps, Phase = phase, NextIn = nextIn, Shrinking = shrinking }
+end)
+
+local Controllers = script:WaitForChild("Controllers")
+local order = { "Effects", "Hud", "Glide", "Input" }
+
+local loaded = {}
+for _, name in ipairs(order) do
+	loaded[name] = require(Controllers:WaitForChild(name))
+end
+for _, name in ipairs(order) do
+	if type(loaded[name].init) == "function" then
+		loaded[name].init(ctx)
+	end
+end
+for _, name in ipairs(order) do
+	if type(loaded[name].start) == "function" then
+		task.spawn(loaded[name].start)
+	end
+end
+]]></ProtectedString></Properties><Item class="Folder" referent="RBXC32A98C321E24169ADC50E892589FED4"><Properties><string name="Name">Controllers</string></Properties><Item class="ModuleScript" referent="RBXED1899055A16458F8AE0D26B85B7ADAC"><Properties><string name="Name">Effects</string><bool name="Disabled">false</bool><ProtectedString name="Source"><![CDATA[-- Sichtbare Effekte: Schussspuren, Schussgeräusche aus der richtigen Entfernung und die Nebelwand.
+local TweenService = game:GetService("TweenService")
+local Debris = game:GetService("Debris")
+
+local Effects = {}
+
+local ctx
+local wall
+local wallReady = false
+
+local function tracer(from, to, color)
+	local dist = (to - from).Magnitude
+	if dist < 0.5 then
+		return
+	end
+	local p = Instance.new("Part")
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.CastShadow = false
+	p.Material = Enum.Material.Neon
+	p.Color = color or Color3.fromRGB(255, 230, 120)
+	p.Size = Vector3.new(0.12, 0.12, dist)
+	p.CFrame = CFrame.lookAt(from, to) * CFrame.new(0, 0, -dist / 2)
+	p.Parent = workspace
+	TweenService:Create(p, TweenInfo.new(0.25), { Transparency = 1 }):Play()
+	Debris:AddItem(p, 0.3)
+end
+
+local function shotSound(pos)
+	local anchor = Instance.new("Part")
+	anchor.Anchored = true
+	anchor.CanCollide = false
+	anchor.CanQuery = false
+	anchor.Transparency = 1
+	anchor.Size = Vector3.new(0.2, 0.2, 0.2)
+	anchor.CFrame = CFrame.new(pos)
+	local sound = Instance.new("Sound")
+	sound.SoundId = ctx.Config.Sounds.Shot
+	sound.Volume = 0.6
+	sound.RollOffMaxDistance = 220
+	sound.Parent = anchor
+	anchor.Parent = workspace
+	sound:Play()
+	Debris:AddItem(anchor, 3)
+end
+
+-- Die Nebelwand ist ein großer, halbdurchsichtiger Zylinder um die Mitte.
+local function ensureWall()
+	if wall then
+		return wall
+	end
+	wall = Instance.new("Part")
+	wall.Name = "Nebelwand"
+	wall.Shape = Enum.PartType.Cylinder
+	wall.Anchored = true
+	wall.CanCollide = false
+	wall.CanQuery = false
+	wall.CanTouch = false
+	wall.CastShadow = false
+	wall.Material = Enum.Material.ForceField
+	wall.Color = ctx.Config.Colors.Storm
+	wall.Transparency = 0.7
+	wall.Parent = workspace
+	return wall
+end
+
+local function updateWall(center, radius)
+	local w = ensureWall()
+	local height = 400
+	local size = Vector3.new(height, radius * 2, radius * 2)
+	-- Der Zylinder liegt längs der X-Achse. Um 90 Grad gedreht steht er senkrecht.
+	local cf = CFrame.new(center.X, height / 2 - 20, center.Z) * CFrame.Angles(0, 0, math.rad(90))
+	if not wallReady then
+		w.Size = size
+		w.CFrame = cf
+		wallReady = true
+	else
+		TweenService:Create(w, TweenInfo.new(1), { Size = size, CFrame = cf }):Play()
+	end
+end
+
+function Effects.init(c)
+	ctx = c
+	ctx.Remotes.Fx.OnClientEvent:Connect(function(from, to, color)
+		tracer(from, to, color)
+		shotSound(from)
+	end)
+	ctx.Remotes.Zone.OnClientEvent:Connect(function(center, radius)
+		updateWall(center, radius)
+	end)
+end
+
+return Effects
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBXE8AAAF4677CF44CFB33C388EC5839AE4"><Properties><string name="Name">Glide</string><bool name="Disabled">false</bool><ProtectedString name="Source"><![CDATA[-- Gleiten: beim Absprung und solange Leertaste gehalten wird, sinkst du langsam und steuerst seitlich.
+-- Das läuft auf dem Gerät des Spielers, weil dort auch die Figur bewegt wird.
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Players = game:GetService("Players")
+
+local Glide = {}
+
+local ctx
+
+function Glide.init(c)
+	ctx = c
+end
+
+function Glide.start()
+	RunService.Heartbeat:Connect(function()
+		local char = Players.LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		if not hum or not root or hum.Health <= 0 then
+			ctx.State.Gliding = false
+			return
+		end
+		local falling = hum:GetState() == Enum.HumanoidStateType.Freefall
+		local wanted = ctx.State.Match.Phase == "Drop" or UserInputService:IsKeyDown(Enum.KeyCode.Space)
+		local active = falling and wanted
+		ctx.State.Gliding = active
+		if not active then
+			return
+		end
+		local v = root.AssemblyLinearVelocity
+		local move = hum.MoveDirection * ctx.Config.Glide.MoveSpeed
+		local vy = math.max(v.Y, -ctx.Config.Glide.FallSpeed)
+		root.AssemblyLinearVelocity = Vector3.new(move.X, vy, move.Z)
+	end)
+end
+
+return Glide
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX38FA1781ACF9447BAED442F8A7C1CA97"><Properties><string name="Name">Hud</string><bool name="Disabled">false</bool><ProtectedString name="Source"><![CDATA[-- Anzeige: Leben, Schild, Waffen, Munition, Material, Nebel, Lebende, Kill-Feed,
+-- Hinweise und das Ende einer Runde. Alle Werte kommen vom Server (Stats, Match, Zone).
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local Debris = game:GetService("Debris")
+
+local Hud = {}
+
+local ctx
+local gui
+local ui = {}
+
+local NOTICE_COLORS = {
+	info = Color3.fromRGB(235, 235, 240),
+	good = Color3.fromRGB(120, 235, 120),
+	warn = Color3.fromRGB(255, 180, 70),
+	bad = Color3.fromRGB(255, 90, 90),
+}
+
+local function mk(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in pairs(props) do
+		o[k] = v
+	end
+	o.Parent = parent
+	return o
+end
+
+local function label(parent, props)
+	local base = {
+		BackgroundTransparency = 1,
+		Font = Enum.Font.GothamBold,
+		TextColor3 = Color3.fromRGB(255, 255, 255),
+		TextStrokeTransparency = 0.4,
+		TextSize = 18,
+		Text = "",
+	}
+	for k, v in pairs(props) do
+		base[k] = v
+	end
+	return mk("TextLabel", base, parent)
+end
+
+local function box(parent, props)
+	local base = { BorderSizePixel = 0, BackgroundColor3 = Color3.fromRGB(20, 20, 28), BackgroundTransparency = 0.25 }
+	for k, v in pairs(props) do
+		base[k] = v
+	end
+	return mk("Frame", base, parent)
+end
+
+local function build()
+	gui = Instance.new("ScreenGui")
+	gui.Name = "LetzteInselHUD"
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = true
+	gui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
+
+	-- Nebel-Tönung am Bildrand, wenn man außerhalb des Rings steht
+	ui.storm = box(gui, { Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = ctx.Config.Colors.Storm, BackgroundTransparency = 1 })
+
+	-- Fadenkreuz und Trefferanzeige
+	box(gui, { Size = UDim2.new(0, 4, 0, 4), Position = UDim2.new(0.5, -2, 0.5, -2), BackgroundColor3 = Color3.fromRGB(255, 255, 255), BackgroundTransparency = 0 })
+	box(gui, { Size = UDim2.new(0, 2, 0, 10), Position = UDim2.new(0.5, -1, 0.5, -18), BackgroundColor3 = Color3.fromRGB(255, 255, 255), BackgroundTransparency = 0.1 })
+	box(gui, { Size = UDim2.new(0, 2, 0, 10), Position = UDim2.new(0.5, -1, 0.5, 8), BackgroundColor3 = Color3.fromRGB(255, 255, 255), BackgroundTransparency = 0.1 })
+	box(gui, { Size = UDim2.new(0, 10, 0, 2), Position = UDim2.new(0.5, -18, 0.5, -1), BackgroundColor3 = Color3.fromRGB(255, 255, 255), BackgroundTransparency = 0.1 })
+	box(gui, { Size = UDim2.new(0, 10, 0, 2), Position = UDim2.new(0.5, 8, 0.5, -1), BackgroundColor3 = Color3.fromRGB(255, 255, 255), BackgroundTransparency = 0.1 })
+	ui.hit = label(gui, { Size = UDim2.new(0, 40, 0, 40), Position = UDim2.new(0.5, -20, 0.5, -20), Text = "X", TextSize = 30, Visible = false })
+
+	-- Leben und Schild unten links
+	local hpBack = box(gui, { Size = UDim2.new(0, 300, 0, 22), Position = UDim2.new(0, 24, 1, -70) })
+	ui.hpFill = box(hpBack, { Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = Color3.fromRGB(90, 220, 90), BackgroundTransparency = 0 })
+	ui.hpText = label(hpBack, { Size = UDim2.new(1, 0, 1, 0), TextSize = 14 })
+	local shBack = box(gui, { Size = UDim2.new(0, 300, 0, 12), Position = UDim2.new(0, 24, 1, -40) })
+	ui.shFill = box(shBack, { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = Color3.fromRGB(90, 200, 255), BackgroundTransparency = 0 })
+	ui.items = label(gui, { Size = UDim2.new(0, 500, 0, 22), Position = UDim2.new(0, 24, 1, -104), TextXAlignment = Enum.TextXAlignment.Left, TextSize = 16 })
+
+	-- Waffen-Slots unten rechts
+	local slots = box(gui, {
+		Size = UDim2.new(0, 420, 0, 70), AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -24, 1, -24),
+		BackgroundTransparency = 1,
+	})
+	mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Right, Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder }, slots)
+	ui.slots = {}
+	for i = 1, ctx.Config.Player.InventorySlots do
+		local frame = box(slots, { Size = UDim2.new(0, 200, 1, 0), LayoutOrder = i })
+		local stroke = mk("UIStroke", { Color = Color3.fromRGB(255, 220, 60), Thickness = 3, Enabled = false }, frame)
+		local name = label(frame, { Size = UDim2.new(1, -12, 0, 28), Position = UDim2.new(0, 8, 0, 4), TextXAlignment = Enum.TextXAlignment.Left, TextSize = 16 })
+		local ammo = label(frame, { Size = UDim2.new(1, -12, 0, 30), Position = UDim2.new(0, 8, 0, 34), TextXAlignment = Enum.TextXAlignment.Left, TextSize = 22 })
+		ui.slots[i] = { frame = frame, stroke = stroke, name = name, ammo = ammo }
+	end
+
+	-- Oben: Banner, Nebel, Lebende, Kills
+	ui.banner = label(gui, { Size = UDim2.new(0, 800, 0, 40), Position = UDim2.new(0.5, -400, 0, 28), TextSize = 26 })
+	ui.zone = label(gui, { Size = UDim2.new(0, 800, 0, 26), Position = UDim2.new(0.5, -400, 0, 72), TextSize = 18, TextColor3 = Color3.fromRGB(215, 170, 255) })
+	ui.alive = label(gui, { Size = UDim2.new(0, 260, 0, 30), Position = UDim2.new(1, -284, 0, 24), TextXAlignment = Enum.TextXAlignment.Right, TextSize = 22 })
+	ui.kills = label(gui, { Size = UDim2.new(0, 260, 0, 22), Position = UDim2.new(1, -284, 0, 54), TextXAlignment = Enum.TextXAlignment.Right, TextSize = 16 })
+	ui.feed = box(gui, { Size = UDim2.new(0, 420, 0, 180), Position = UDim2.new(1, -444, 0, 90), BackgroundTransparency = 1 })
+	mk("UIListLayout", { HorizontalAlignment = Enum.HorizontalAlignment.Right, Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, ui.feed)
+
+	-- Hinweise in der Mitte unten
+	ui.notices = box(gui, { Size = UDim2.new(0, 560, 0, 200), AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -110), BackgroundTransparency = 1 })
+	mk("UIListLayout", { HorizontalAlignment = Enum.HorizontalAlignment.Center, Padding = UDim.new(0, 4), VerticalAlignment = Enum.VerticalAlignment.Bottom, SortOrder = Enum.SortOrder.LayoutOrder }, ui.notices)
+end
+
+-- Ältere Einträge fortschieben, damit die Liste nicht endlos wächst.
+local function trim(container, maxCount)
+	local children = {}
+	for _, child in ipairs(container:GetChildren()) do
+		if child:IsA("TextLabel") then
+			children[#children + 1] = child
+		end
+	end
+	for i = 1, #children - maxCount do
+		children[i]:Destroy()
+	end
+end
+
+local function fadeLater(l, after)
+	task.delay(after, function()
+		if l.Parent then
+			TweenService:Create(l, TweenInfo.new(1), { TextTransparency = 1, TextStrokeTransparency = 1 }):Play()
+		end
+	end)
+end
+
+local function notice(text, kind)
+	local l = label(ui.notices, {
+		Size = UDim2.new(1, 0, 0, 24), TextColor3 = NOTICE_COLORS[kind] or NOTICE_COLORS.info, TextSize = 18, Text = text,
+	})
+	trim(ui.notices, 5)
+	fadeLater(l, 3)
+	Debris:AddItem(l, 5)
+end
+
+local function killFeed(killer, victim, how)
+	local text
+	if killer ~= "" then
+		text = killer .. "  ▸  " .. victim .. "   (" .. how .. ")"
+	else
+		text = victim .. "   (" .. how .. ")"
+	end
+	local l = label(ui.feed, { Size = UDim2.new(1, 0, 0, 22), TextXAlignment = Enum.TextXAlignment.Right, TextSize = 15, Text = text })
+	trim(ui.feed, 6)
+	fadeLater(l, 6)
+	Debris:AddItem(l, 8)
+end
+
+local function hitMarker(head, killed)
+	if killed then
+		ui.hit.TextColor3 = Color3.fromRGB(255, 60, 60)
+	elseif head then
+		ui.hit.TextColor3 = Color3.fromRGB(255, 210, 60)
+	else
+		ui.hit.TextColor3 = Color3.fromRGB(255, 255, 255)
+	end
+	ui.hit.Visible = true
+	task.delay(0.18, function()
+		ui.hit.Visible = false
+	end)
+end
+
+local function bannerText()
+	local m = ctx.State.Match
+	local s = ctx.State.Stats
+	if m.Phase == "Lobby" then
+		if m.Countdown > 0 then
+			return "Start in " .. m.Countdown .. " s"
+		end
+		return string.format("Warten auf Spieler (%d/%d)", m.Total, ctx.Config.MinPlayers)
+	elseif m.Phase == "Drop" then
+		if s.Alive then
+			return "Absprung! Leertaste zum Gleiten, dann landen"
+		end
+		return "Die Runde läuft – du spielst ab der nächsten mit"
+	elseif m.Phase == "Ende" then
+		if m.Winner == Players.LocalPlayer.DisplayName then
+			return "SIEG! Du bist der letzte Überlebende"
+		elseif m.Winner ~= "" then
+			return "Sieger: " .. m.Winner
+		end
+		return "Runde vorbei – niemand hat gewonnen"
+	end
+	if s.Out and s.Placement > 0 then
+		return "Ausgeschieden – Platz " .. s.Placement
+	end
+	return ""
+end
+
+local function render()
+	local S = ctx.State.Stats
+	local M = ctx.State.Match
+	local Z = ctx.State.Zone
+	local char = Players.LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local maxHp = ctx.Config.Player.MaxHealth
+	local hp = hum and math.max(0, math.floor(hum.Health)) or 0
+
+	ui.hpFill.Size = UDim2.new(ctx.Rules.clamp(hp / maxHp, 0, 1), 0, 1, 0)
+	ui.hpText.Text = "Leben " .. hp .. " / " .. maxHp
+	local shieldFrac = S.Shield / ctx.Config.Player.MaxShield
+	ui.shFill.Size = UDim2.new(shieldFrac, 0, 1, 0)
+
+	local items = S.Items or {}
+	ui.items.Text = string.format("Material %d    Medkit %d    Verband %d    Schildtrank %d",
+		S.Materials or 0, items.medkit or 0, items.bandage or 0, items.shieldpot or 0)
+
+	for i, box_ in ipairs(ui.slots) do
+		local slot = S.Slots and S.Slots[i]
+		if slot then
+			box_.name.Text = slot.Name
+			box_.ammo.Text = slot.Mag .. " / " .. tostring((S.Ammo or {})[slot.Ammo] or 0)
+		else
+			box_.name.Text = "leer"
+			box_.ammo.Text = ""
+		end
+		box_.stroke.Enabled = (i == S.Selected)
+	end
+
+	ui.banner.Text = bannerText()
+	local zoneText = ""
+	if M.Phase == "Fight" and Z.Known then
+		if Z.Shrinking then
+			zoneText = string.format("Der Nebel zieht sich zusammen – noch %d s", math.ceil(Z.NextIn))
+		elseif Z.NextIn > 0 then
+			zoneText = string.format("Nächste Verengung in %d s", math.ceil(Z.NextIn))
+		else
+			zoneText = "Endphase des Nebels"
+		end
+	end
+	ui.zone.Text = zoneText
+
+	local alive = (M.Phase == "Fight") and M.Alive or M.Total
+	ui.alive.Text = "Lebende: " .. tostring(alive)
+	ui.kills.Text = "Kills: " .. tostring(S.Kills or 0)
+
+	local outside = false
+	if M.Phase == "Fight" and Z.Known and root then
+		outside = not ctx.Rules.insideCircle(root.Position.X, root.Position.Z, Z.Center.X, Z.Center.Z, Z.Radius)
+	end
+	ui.storm.BackgroundTransparency = outside and 0.72 or 1
+end
+
+function Hud.init(c)
+	ctx = c
+	build()
+	ctx.Remotes.Notice.OnClientEvent:Connect(notice)
+	ctx.Remotes.KillFeed.OnClientEvent:Connect(killFeed)
+	ctx.Remotes.Hit.OnClientEvent:Connect(hitMarker)
+end
+
+function Hud.start()
+	RunService.RenderStepped:Connect(render)
+end
+
+return Hud
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX4470FADD47A24BC9976BFF26EBCE5E1A"><Properties><string name="Name">Input</string><bool name="Disabled">false</bool><ProtectedString name="Source"><![CDATA[-- Eingaben: Maus = schießen (gehalten bei Automatikwaffen), R = nachladen, 1/2 = Waffe,
+-- H = Heilung, J = Schildtrank, Z/X/C = Wand/Boden/Rampe bauen, Linke Shift = Sprint.
+-- Der Client schickt nur Wünsche. Der Server prüft alles.
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+
+local Input = {}
+
+local ctx
+local firing = false
+local lastShot = 0
+
+local BUILD_KEYS = {
+	[Enum.KeyCode.Z] = "Wand",
+	[Enum.KeyCode.X] = "Boden",
+	[Enum.KeyCode.C] = "Rampe",
+}
+
+local function currentSlot()
+	local stats = ctx.State.Stats
+	local slot = stats.Slots[stats.Selected]
+	if slot then
+		return slot
+	end
+	return nil
+end
+
+local function aim()
+	return workspace.CurrentCamera.CFrame.LookVector
+end
+
+local function tryFire()
+	local slot = currentSlot()
+	if not slot or not ctx.State.Stats.Alive or ctx.State.Match.Phase ~= "Fight" then
+		return
+	end
+	if slot.Mag <= 0 then
+		return
+	end
+	local now = os.clock()
+	if now - lastShot < slot.FireRate * 0.9 then
+		return
+	end
+	lastShot = now
+	ctx.Remotes.Fire:FireServer(aim())
+end
+
+local function setSprint(on)
+	local char = Players.LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		if on then
+			hum.WalkSpeed = ctx.Config.Player.SprintSpeed
+		else
+			hum.WalkSpeed = ctx.Config.Player.WalkSpeed
+		end
+	end
+end
+
+local function healItemId()
+	local items = ctx.State.Stats.Items or {}
+	if (items.medkit or 0) > 0 then
+		return "medkit"
+	end
+	return "bandage"
+end
+
+function Input.init(c)
+	ctx = c
+	UserInputService.InputBegan:Connect(function(input, processed)
+		if processed then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			firing = true
+			local slot = currentSlot()
+			if slot and not slot.Auto then
+				tryFire()
+			end
+		elseif input.KeyCode == Enum.KeyCode.R then
+			ctx.Remotes.Reload:FireServer()
+		elseif input.KeyCode == Enum.KeyCode.One then
+			ctx.Remotes.SelectSlot:FireServer(1)
+		elseif input.KeyCode == Enum.KeyCode.Two then
+			ctx.Remotes.SelectSlot:FireServer(2)
+		elseif input.KeyCode == Enum.KeyCode.H then
+			ctx.Remotes.Use:FireServer(healItemId())
+		elseif input.KeyCode == Enum.KeyCode.J then
+			ctx.Remotes.Use:FireServer("shieldpot")
+		elseif BUILD_KEYS[input.KeyCode] then
+			ctx.Remotes.Build:FireServer(BUILD_KEYS[input.KeyCode], aim())
+		elseif input.KeyCode == Enum.KeyCode.LeftShift then
+			setSprint(true)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			firing = false
+		elseif input.KeyCode == Enum.KeyCode.LeftShift then
+			setSprint(false)
+		end
+	end)
+end
+
+function Input.start()
+	RunService.Heartbeat:Connect(function()
+		if firing then
+			local slot = currentSlot()
+			if slot and slot.Auto then
+				tryFire()
+			end
+		end
+	end)
+end
+
+return Input
+]]></ProtectedString></Properties></Item></Item></Item></Item></Item><Item class="ReplicatedStorage" referent="RBX9F624BB67BF545E6AC54DBBCEAC9C15F"><Properties><string name="Name">ReplicatedStorage</string></Properties><Item class="Folder" referent="RBXEEFD35470D26405792C681292232BB31"><Properties><string name="Name">Shared</string></Properties><Item class="ModuleScript" referent="RBX0CA289D800354102BCC01F5B7C53B385"><Properties><string name="Name">Config</string><bool name="Disabled">false</bool><ProtectedString name="Source"><![CDATA[-- Einstellungen für "Die letzte Insel". Alle Zahlen zum Anpassen stehen hier.
+-- Der Server prüft alles. Der Client zeigt nur an, was der Server ihm sagt.
+local Config = {}
+
+Config.Name = "Die letzte Insel"
+
+-- Runde und Lobby
+Config.MinPlayers = 2            -- ab so vielen Spielern startet der Countdown (zum Alleintesten auf 1 setzen)
+Config.LobbyCountdown = 10       -- Sekunden bis zum Start
+Config.DropSeconds = 25          -- Absprung-Phase, danach beginnt der Kampf
+Config.MatchSeconds = 900        -- Obergrenze der Kampfphase
+Config.WinnerSeconds = 8         -- Siegerbild, danach nächste Runde
+Config.RespawnLobbySeconds = 3   -- Wartezeit, bis man in der Lobby neu erscheint
+
+-- Insel
+Config.Island = {
+	Size = 400,                  -- Kantenlänge (Studs)
+	Trees = 70,
+	Rocks = 45,
+	Houses = 9,                  -- höchstens 9 (Raster 3x3)
+	ChestsOutside = 28,
+	ChestsPerHouse = 2,
+	DropHeight = 260,            -- Höhe des Absprungs
+	SpawnPoints = 40,            -- Absprungpunkte (mehr als Spieler)
+	AbyssDepth = 60,             -- Abgrund unter dem Meer: wer hineinfällt, scheidet aus
+}
+
+-- Spieler
+Config.Player = {
+	MaxHealth = 100,
+	MaxShield = 100,
+	WalkSpeed = 16,
+	SprintSpeed = 24,
+	PickupRange = 12,            -- Studs: wie nah man an Kiste oder Beute stehen muss
+	InventorySlots = 2,          -- Waffen-Slots
+	BuildCooldown = 0.25,        -- Sekunden zwischen zwei Bauteilen
+}
+
+-- Gleiten beim Absprung und mit gehaltener Leertaste
+Config.Glide = {
+	FallSpeed = 26,              -- maximale Sinkgeschwindigkeit (Studs/s)
+	MoveSpeed = 60,              -- Geschwindigkeit seitlich beim Gleiten
+}
+
+-- Waffen. Damage pro Treffer, FireRate in Sekunden, Spread in Grad, Pellets = Schrotkugeln.
+Config.HeadshotMultiplier = 2
+
+Config.AmmoMax = { light = 240, heavy = 150, shells = 60, sniper = 40 }
+Config.AmmoNames = {
+	light = "Leichte Munition",
+	heavy = "Schwere Munition",
+	shells = "Schrotpatronen",
+	sniper = "Präzisionsmunition",
+}
+
+Config.Weapons = {
+	pistol = {
+		Name = "Pistole", Ammo = "light", Damage = 18, FireRate = 0.25, Mag = 12, ReloadTime = 1.3,
+		Range = 350, Spread = 1.2, Pellets = 1, Auto = false, Color = Color3.fromRGB(235, 235, 240),
+	},
+	smg = {
+		Name = "Maschinenpistole", Ammo = "light", Damage = 11, FireRate = 0.09, Mag = 30, ReloadTime = 1.6,
+		Range = 220, Spread = 2.5, Pellets = 1, Auto = true, Color = Color3.fromRGB(255, 200, 70),
+	},
+	rifle = {
+		Name = "Sturmgewehr", Ammo = "heavy", Damage = 27, FireRate = 0.15, Mag = 30, ReloadTime = 2.1,
+		Range = 450, Spread = 1.6, Pellets = 1, Auto = true, Color = Color3.fromRGB(80, 160, 255),
+	},
+	shotgun = {
+		Name = "Schrotflinte", Ammo = "shells", Damage = 12, FireRate = 0.9, Mag = 5, ReloadTime = 2.7,
+		Range = 90, Spread = 6, Pellets = 7, Auto = false, Color = Color3.fromRGB(190, 110, 255),
+	},
+	sniper = {
+		Name = "Scharfschützengewehr", Ammo = "sniper", Damage = 90, FireRate = 1.5, Mag = 5, ReloadTime = 3.0,
+		Range = 1200, Spread = 0.2, Pellets = 1, Auto = false, Color = Color3.fromRGB(255, 190, 60),
+	},
+}
+
+-- Verbrauchsgüter. Kind: "heal" heilt Leben, "shield" gibt Schild. Stack = wie viele man tragen kann.
+Config.Items = {
+	medkit = { Name = "Medkit", Kind = "heal", Amount = 100, Cap = 100, Stack = 3, Color = Color3.fromRGB(255, 90, 120) },
+	bandage = { Name = "Verband", Kind = "heal", Amount = 25, Cap = 75, Stack = 10, Color = Color3.fromRGB(245, 245, 245) },
+	shieldpot = { Name = "Schildtrank", Kind = "shield", Amount = 50, Cap = 100, Stack = 4, Color = Color3.fromRGB(90, 200, 255) },
+}
+
+-- Baumaterial und Bauteile
+Config.Materials = {
+	Max = 500,
+	PickupAmount = 40,           -- Material in einer Kiste oder Beute
+	Grid = 8,                    -- Bauraster (Studs)
+	MaxDistance = 30,            -- wie weit man bauen kann
+	Cost = { Wand = 10, Boden = 10, Rampe = 10 },
+	Health = { Wand = 150, Boden = 120, Rampe = 110 },
+	Colors = {
+		Wand = Color3.fromRGB(200, 160, 110),
+		Boden = Color3.fromRGB(150, 100, 60),
+		Rampe = Color3.fromRGB(180, 130, 80),
+	},
+}
+
+-- Kisten: so viele Ziehungen aus der Beutetabelle. Gewicht = wie oft etwas kommt.
+Config.ChestRolls = 3
+Config.LootTable = {
+	{ Kind = "weapon", Id = "pistol", Amount = 1, Weight = 18 },
+	{ Kind = "weapon", Id = "smg", Amount = 1, Weight = 16 },
+	{ Kind = "weapon", Id = "rifle", Amount = 1, Weight = 15 },
+	{ Kind = "weapon", Id = "shotgun", Amount = 1, Weight = 9 },
+	{ Kind = "weapon", Id = "sniper", Amount = 1, Weight = 5 },
+	{ Kind = "ammo", Id = "light", Amount = 30, Weight = 14 },
+	{ Kind = "ammo", Id = "heavy", Amount = 20, Weight = 10 },
+	{ Kind = "ammo", Id = "shells", Amount = 8, Weight = 7 },
+	{ Kind = "ammo", Id = "sniper", Amount = 5, Weight = 4 },
+	{ Kind = "item", Id = "medkit", Amount = 1, Weight = 5 },
+	{ Kind = "item", Id = "bandage", Amount = 2, Weight = 10 },
+	{ Kind = "item", Id = "shieldpot", Amount = 1, Weight = 7 },
+	{ Kind = "materials", Amount = 40, Weight = 8 },
+}
+
+-- Beute am Boden verschwindet nach so vielen Sekunden
+Config.Drops = { Lifetime = 90 }
+
+-- Der Nebelring. Start = Anfangsradius. Jede Phase: Wait = Pause, dann zieht er sich
+-- in ShrinkSeconds auf Radius zusammen. Dps = Schaden pro Sekunde außerhalb.
+Config.Storm = {
+	Start = 330,
+	ShrinkSeconds = 25,
+	TickSeconds = 1,
+	Phases = {
+		{ Wait = 45, Radius = 150, Dps = 1 },
+		{ Wait = 35, Radius = 80, Dps = 3 },
+		{ Wait = 30, Radius = 35, Dps = 6 },
+		{ Wait = 25, Radius = 10, Dps = 12 },
+	},
+}
+
+-- Netzwerk: nur diese Namen gibt es. Der Server legt sie an, der Client nutzt sie.
+Config.RemoteNames = {
+	"Fire", "Reload", "SelectSlot", "Use", "Build",         -- Client -> Server (Anfragen)
+	"Stats", "Notice", "KillFeed", "Hit", "Fx", "Zone", "Match", -- Server -> Client (Anzeige)
+}
+
+-- Anfragen pro Sekunde und kurzer Vorrat pro Spieler (siehe Net.lua)
+Config.RateLimits = {
+	Fire = { 15, 8 },
+	Reload = { 2, 2 },
+	SelectSlot = { 6, 6 },
+	Use = { 4, 4 },
+	Build = { 4, 4 },
+}
+
+-- Sounds: Platzhalter aus den Standard-Sounds von Roblox. Eigene IDs kann man hier eintragen.
+Config.Sounds = {
+	Shot = "rbxasset://sounds/bang.wav",
+	Win = "rbxasset://sounds/victory.wav",
+}
+
+Config.Colors = {
+	Ground = Color3.fromRGB(96, 170, 84),
+	Sea = Color3.fromRGB(40, 120, 200),
+	Storm = Color3.fromRGB(150, 70, 230),
+	Wall = Color3.fromRGB(230, 200, 150),
+	Roof = Color3.fromRGB(120, 60, 50),
+}
+
+return Config
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX793D40FF0AB844BF899E4DFDD11720BA"><Properties><string name="Name">Rules</string><bool name="Disabled">false</bool><ProtectedString name="Source"><![CDATA[-- Reine Spielregeln ohne Roblox-Aufrufe. Dadurch lassen sich die Berechnungen einzeln prüfen.
+local Rules = {}
+
+function Rules.clamp(v, lo, hi)
+	if v < lo then
+		return lo
+	end
+	if v > hi then
+		return hi
+	end
+	return v
+end
+
+-- Echte Zahl: keine NaN, keine Unendlichkeit.
+function Rules.isNumber(v)
+	return type(v) == "number" and v == v and v > -math.huge and v < math.huge
+end
+
+function Rules.isInt(v, lo, hi)
+	return Rules.isNumber(v) and v == math.floor(v) and v >= lo and v <= hi
+end
+
+-- Rastert einen Wert auf ein Gitter (z.B. 8 Studs).
+function Rules.snap(v, grid)
+	return math.floor(v / grid + 0.5) * grid
+end
+
+function Rules.damage(base, multiplier)
+	return base * multiplier
+end
+
+-- Wählt einen Eintrag nach Gewicht. roll ist eine Zahl in [0, 1).
+function Rules.pickWeighted(entries, roll)
+	local total = 0
+	for _, e in ipairs(entries) do
+		total = total + e.Weight
+	end
+	local r = roll * total
+	for _, e in ipairs(entries) do
+		if r < e.Weight then
+			return e
+		end
+		r = r - e.Weight
+	end
+	return entries[#entries]
+end
+
+-- Zieht `rolls` Mal aus der Beutetabelle. random liefert Zahlen in [0, 1).
+function Rules.rollLoot(entries, rolls, random)
+	local items = {}
+	for _ = 1, rolls do
+		local e = Rules.pickWeighted(entries, random())
+		items[#items + 1] = { Kind = e.Kind, Id = e.Id, Amount = e.Amount }
+	end
+	return items
+end
+
+-- Erster freier Slot. Ist alles voll, wird der gewählte Slot getauscht.
+function Rules.pickSlot(slots, maxSlots, selected)
+	for i = 1, maxSlots do
+		if slots[i] == nil then
+			return i
+		end
+	end
+	return selected
+end
+
+-- Nachladen aus der Reserve. Gibt neues Magazin, neue Reserve und die genommene Menge zurück.
+function Rules.reload(mag, magSize, reserve)
+	local need = magSize - mag
+	if need <= 0 or reserve <= 0 then
+		return mag, reserve, 0
+	end
+	local take = math.min(need, reserve)
+	return mag + take, reserve - take, take
+end
+
+-- Das Schild nimmt den Schaden zuerst. Gibt neues Schild und Rest-Schaden zurück.
+function Rules.absorb(shield, amount)
+	if amount <= 0 then
+		return shield, 0
+	end
+	local absorbed = math.min(shield, amount)
+	return shield - absorbed, amount - absorbed
+end
+
+-- Heilung bis zur Obergrenze. Heilt nie nach unten.
+function Rules.heal(current, amount, cap)
+	local target = math.min(current + amount, cap)
+	if target < current then
+		return current
+	end
+	return target
+end
+
+-- Stapel mit Obergrenze: nimmt auf, was passt. Gibt neuen Stand und den Rest zurück.
+function Rules.stack(count, amount, max)
+	local room = math.max(0, max - count)
+	local taken = math.min(room, amount)
+	return count + taken, amount - taken
+end
+
+-- Liegt der Punkt (x, z) im Kreis um (cx, cz)?
+function Rules.insideCircle(x, z, cx, cz, radius)
+	local dx, dz = x - cx, z - cz
+	return dx * dx + dz * dz <= radius * radius
+end
+
+-- Zeitplan des Nebelrings. t = Sekunden seit Kampfbeginn.
+-- Rückgabe: Radius, Schaden pro Sekunde, Phase (0 = noch keine Verengung),
+-- Sekunden bis zur nächsten Änderung (0 = keine mehr) und ob er sich gerade zusammenzieht.
+function Rules.zoneAt(t, startRadius, phases, shrinkSeconds)
+	local radius = startRadius
+	local acc = 0
+	for i, p in ipairs(phases) do
+		local shrinkStart = acc + p.Wait
+		if t < shrinkStart then
+			local dps = 0
+			if i > 1 then
+				dps = phases[i - 1].Dps
+			end
+			return { Radius = radius, Dps = dps, Phase = i - 1, NextIn = shrinkStart - t, Shrinking = false }
+		end
+		local shrinkEnd = shrinkStart + shrinkSeconds
+		if t < shrinkEnd then
+			local f = (t - shrinkStart) / shrinkSeconds
+			return {
+				Radius = radius + (p.Radius - radius) * f,
+				Dps = p.Dps,
+				Phase = i,
+				NextIn = shrinkEnd - t,
+				Shrinking = true,
+			}
+		end
+		radius = p.Radius
+		acc = shrinkEnd
+	end
+	local last = phases[#phases]
+	return { Radius = radius, Dps = last.Dps, Phase = #phases, NextIn = 0, Shrinking = false }
+end
+
+return Rules
+]]></ProtectedString></Properties></Item></Item></Item><Item class="Workspace" referent="RBX25912C55B55748B5886D761EC83D3BBA"><Properties><string name="Name">Workspace</string></Properties></Item></roblox>
